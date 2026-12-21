@@ -244,13 +244,15 @@ run_bazel() {
     repo_cache="${HOME}/.cache/bazel/_bazel_${user_name}/cache/repos/v1"
     disk_cache="${TMPDIR:-/tmp}/curdle-bazel-disk-cache"
     mkdir -p "$disk_cache"
-    if [ -d "$repo_cache" ]; then
-      bazel --output_user_root="${TMPDIR:-/tmp}/curdle-bazel" --batch "$subcmd" \
-        --repository_cache="$repo_cache" --disk_cache="$disk_cache" "$@"
-    else
-      bazel --output_user_root="${TMPDIR:-/tmp}/curdle-bazel" --batch "$subcmd" \
-        --disk_cache="$disk_cache" "$@"
+    set -- --local_resources=memory=16384 --disk_cache="$disk_cache" "$@"
+    tmp_avail_kb=$(df -Pk "$disk_cache" 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "$tmp_avail_kb" ] && [ "$tmp_avail_kb" -lt 6291456 ]; then
+      set -- --noremote_upload_local_results "$@"
     fi
+    if [ -d "$repo_cache" ]; then
+      set -- --repository_cache="$repo_cache" "$@"
+    fi
+    bazel --output_user_root="${TMPDIR:-/tmp}/curdle-bazel" --batch "$subcmd" "$@"
   else
     bazel "$subcmd" "$@"
   fi
