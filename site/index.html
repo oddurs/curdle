@@ -15,7 +15,7 @@
       <div class="masthead-copy">
         <h1>curdle</h1>
         <p class="lead">HTTP/1.1 and TLS 1.3 command-line transfer client written in Rattle and proved in AnTT for <code>x86_64-linux</code>.</p>
-        <p class="summary">Eleven pure protocol, parser, and cryptographic crates prove total termination and panic freedom (<code>#![total]</code>). The <code>curdle</code> binary proves panic freedom (<code>#![never_panics]</code>, <code>-O3 --whole-program</code>) and compiles to a 507.9 KiB static-PIE ELF executable with zero C or Rust foreign-function dependencies.</p>
+        <p class="summary">Eleven pure protocol, parser, and cryptographic crates prove total termination, panic freedom (<code>#![total]</code>), finite-field ring homomorphisms over GF(2<sup>255</sup>&nbsp;−&nbsp;19) and GF(2<sup>130</sup>&nbsp;−&nbsp;5), and 2-adic Hensel lifting for 64-bit Montgomery arithmetic. The <code>curdle</code> binary proves panic freedom (<code>#![never_panics]</code>, <code>-O3 --whole-program</code>) and compiles to a 507.9 KiB static-PIE ELF executable with zero C or Rust foreign-function dependencies.</p>
         <nav class="site-nav" aria-label="Primary">
           <a href="#inspector">Command inspector</a>
           <a href="#performance">Performance</a>
@@ -105,9 +105,11 @@ Connection: close\r\n
             </dl>
             <ul class="theorem-items" id="engaged-theorems">
               <li><code>no_crlf_append</code> — proves serialized request line and headers contain zero CR/LF injections</li>
-              <li><code>chunk_cursor_trans</code> — proves incremental O(N) chunked body cursor stays within buffer bounds</li>
-              <li><code>seq_advance_fresh_nonce</code> — proves per-record AEAD nonce freshness across sequence increments</li>
-              <li><code>chacha20_xor_roundtrip</code> — proves ChaCha20 keystream encryption/decryption byte recovery</li>
+              <li><code>smuggling_te_cl_rejected</code> — blocks HTTP/1.1 CL.TE and TE.CL framing desyncs (RFC 9112 §6.3)</li>
+              <li><code>tls13_record_nonce_injective_96</code> — proves 12-byte wire nonces never collide across 2^64 records</li>
+              <li><code>fe_mul_congruent</code> — proves GF(2^255-19) Curve25519 5-limb ring multiplication homomorphism</li>
+              <li><code>poly1305_step_congruent</code> — proves GF(2^130-5) Poly1305 3-limb Horner evaluation congruence</li>
+              <li><code>mont_inv64_spec_correct</code> — proves 6-step 2-adic Hensel inverse for 64-bit CIOS Montgomery reduction</li>
             </ul>
           </div>
         </div>
@@ -174,7 +176,7 @@ Connection: close\r\n
       <section class="section" id="ledger" aria-labelledby="ledger-heading">
         <div class="section-head">
           <h2 id="ledger-heading">Verification ledger</h2>
-          <p class="section-note">Each crate stays strictly below 1,000 source lines. Cold <code>antt check --no-cache</code> verifies all 11 specification libraries (66 admitted declarations, zero axioms, zero holes), and Bazel checks every Rattle function contract down to x86-64 machine code.</p>
+          <p class="section-note">Each crate stays strictly below 1,000 source lines. Cold <code>antt check --no-cache</code> verifies 143 declarations across 11 standalone specification libraries, Bazel verifies 9 additional RFC 6454 origin-equivalence declarations in <code>url/specs/Lib.antt</code> (152 total, zero axioms, zero holes), and Rattle checks every function contract down to x86-64 machine code.</p>
         </div>
 
         <div class="table-scroll">
@@ -195,8 +197,8 @@ Connection: close\r\n
                 <td class="nowrap"><code>spec/</code></td>
                 <td class="num">5</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">11</td>
-                <td>Byte predicates (<code>no_crlf</code>, <code>safe_filename_bytes</code>, <code>eq_ascii_ci</code>) and algebraic lemmas</td>
+                <td class="num">16</td>
+                <td>Byte predicates (<code>no_crlf</code>, <code>safe_filename_bytes</code>) and <code>eq_ascii_ci</code> lowercase-quotient equivalence relation</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_encoding</code></td>
@@ -211,8 +213,8 @@ Connection: close\r\n
                 <td class="nowrap"><code>url/</code></td>
                 <td class="num">886</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">0</td>
-                <td>RFC 3986 HTTP/HTTPS parser, IPv4/IPv6 authority rules, relative <code>Location</code> resolver, effective URL formatter</td>
+                <td class="num">9*</td>
+                <td>RFC 3986 HTTP/HTTPS parser, IPv4/IPv6 authority rules, RFC 6454 <code>same_origin</code> equivalence (<code>same_origin_trans</code>)</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_args</code></td>
@@ -227,8 +229,8 @@ Connection: close\r\n
                 <td class="nowrap"><code>http/</code></td>
                 <td class="num">992</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">2</td>
-                <td>RFC 9110 / RFC 9112 request serializer, response head parser, redirect state rules, O(N) chunk cursor (<code>chunk_cursor_trans</code>)</td>
+                <td class="num">5</td>
+                <td>RFC 9110 / RFC 9112 serializer and parser, <code>CL.TE</code> / <code>TE.CL</code> smuggling exclusion, O(N) chunk cursor</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_sha2</code></td>
@@ -241,60 +243,60 @@ Connection: close\r\n
               <tr>
                 <td class="nowrap"><code>curdle_chacha_poly</code></td>
                 <td class="nowrap"><code>chacha_poly/</code></td>
-                <td class="num">567</td>
+                <td class="num">572</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">21</td>
-                <td>RFC 8439 ChaCha20, Poly1305 (<code>LimbsValid</code> invariants), constant-time verify-then-decrypt AEAD</td>
+                <td class="num">38</td>
+                <td>RFC 8439 ChaCha20, Poly1305 GF(2<sup>130</sup>−5) Horner congruence, AEAD round-trip &amp; forgery no-op, 96-bit wire nonces</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_x25519</code></td>
                 <td class="nowrap"><code>x25519/</code></td>
-                <td class="num">506</td>
+                <td class="num">524</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">4</td>
-                <td>RFC 7748 Curve25519 5×51-bit Montgomery ladder and non-zero shared-secret enforcement</td>
+                <td class="num">25</td>
+                <td>RFC 7748 Curve25519 GF(2<sup>255</sup>−19) 5-limb carry/add/sub/mul ring homomorphisms and non-zero DH enforcement</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_bigint</code></td>
                 <td class="nowrap"><code>bigint/</code></td>
-                <td class="num">996</td>
+                <td class="num">998</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">5</td>
-                <td>64-bit CIOS Montgomery modular arithmetic for RSA-2048/3072/4096 and Shamir NIST P-256 / P-384 ECDSA (<code>odd_word_nonzero</code>)</td>
+                <td class="num">22</td>
+                <td>6-step 2-adic Hensel inverse (<code>mont_inv64_spec_correct</code>), CIOS cancellation, RSA-4096 and Shamir P-256 / P-384 ECDSA</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_x509</code></td>
                 <td class="nowrap"><code>x509/</code></td>
                 <td class="num">997</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">3</td>
-                <td>ASN.1 DER reader, PEM bundle parser, RFC 6125 SAN matcher, 64-step backtracking X.509 chain verifier</td>
+                <td class="num">6</td>
+                <td>ASN.1 DER reader, PEM bundle parser, RFC 6125 SAN matcher, 64-step DFS chain verifier, <code>pathLenConstraint</code> monotonicity</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_tls13</code></td>
                 <td class="nowrap"><code>tls13/</code></td>
-                <td class="num">991</td>
+                <td class="num">994</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">8</td>
-                <td>RFC 8446 TLS 1.3 handshake, ALPN <code>http/1.1</code>, in-place <code>TLS_CHACHA20_POLY1305_SHA256</code> record layer, <code>KeyUpdate</code></td>
+                <td class="num">16</td>
+                <td>RFC 8446 TLS 1.3 handshake, <code>DOWNGRD</code> sentinel defense, ALPN <code>http/1.1</code>, <code>TLS_CHACHA20_POLY1305_SHA256</code>, <code>KeyUpdate</code></td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle</code></td>
                 <td class="nowrap"><code>cli/</code></td>
                 <td class="num">996</td>
                 <td class="nowrap"><code>#![never_panics]</code></td>
-                <td class="num">3</td>
-                <td><code>TCP_NODELAY</code> &amp; TLS 1.3 streaming transport, 4-distro Linux CA discovery, redirect loop, <code>-w</code> telemetry, exit codes</td>
+                <td class="num">6</td>
+                <td><code>TCP_NODELAY</code> &amp; TLS 1.3 streaming transport, irreversible redirect auth stripping, 4-distro CA loader, <code>-w</code> telemetry</td>
               </tr>
             </tbody>
             <tfoot>
               <tr>
                 <td>Total (12 crates)</td>
                 <td class="nowrap"><code>proved = True</code></td>
-                <td class="num">8,906</td>
+                <td class="num">8,934</td>
                 <td class="nowrap">0 axioms, 0 holes</td>
-                <td class="num">66</td>
-                <td>Static-PIE <code>x86_64-linux</code> binary with <code>cc_deps</code> and <code>rust_deps</code> unset</td>
+                <td class="num">152</td>
+                <td>143 cold <code>antt --no-cache</code> + 9* Bazel <code>curdle_url</code>; static-PIE <code>x86_64-linux</code> ELF with zero FFI</td>
               </tr>
             </tfoot>
           </table>
@@ -310,94 +312,114 @@ Connection: close\r\n
         <div class="specimen-list">
           <article class="specimen">
             <div class="specimen-meta">
-              <h3>Per-record TLS 1.3 AEAD nonce freshness</h3>
-              <p class="specimen-path">tls13/specs/Lib.antt</p>
-              <p class="specimen-desc">RFC 8446 §5.3 derives each record nonce by XORing the traffic IV with the 64-bit sequence counter. <code>tls13_nonce_injective</code> proves XOR cancellation injectivity, and <code>seq_advance_fresh_nonce</code> proves that advancing <code>seq</code> by one never repeats the prior nonce.</p>
+              <h3>2-adic Hensel quadratic lifting and CIOS Montgomery cancellation</h3>
+              <p class="specimen-path">bigint/specs/Lib.antt · bigint/src/lib.rt</p>
+              <p class="specimen-desc"><code>hensel_neg_inv_lift</code> proves quadratic convergence of positive 2-adic lifting <code>n' = n * (2 + m0 * n)</code>. Six wrapped steps prove <code>(1 + m0 * result) % 2^64 == 0</code> on executable <code>mont_inv64</code>, discharging exact low-word cancellation (<code>cios_low_limb_cancels</code>) for RSA-4096 and P-256 / P-384.</p>
             </div>
-            <pre class="code-well">pub tls13_nonce_injective :
-    (iv_lo seq1 seq2 : ℕ)
-    → record_nonce_lo iv_lo seq1 ≡ record_nonce_lo iv_lo seq2
-    → seq1 ≡ seq2
-tls13_nonce_injective iv_lo seq1 seq2 h =
-    sym (bit_xor_cancel_left iv_lo seq1)
-    ∙ ap (bit_xor iv_lo) h
-    ∙ bit_xor_cancel_left iv_lo seq2
+            <pre class="code-well">pub hensel_neg_inv_lift :
+    (b m0 n : ℕ) → b ∣ 1 + m0 * n → b * b ∣ 1 + m0 * hensel_step m0 n
+hensel_neg_inv_lift b m0 n h =
+    subst (λ x. b * b ∣ x) (sym (hensel_square_identity m0 n))
+      (mul-dvd-mul _ _ h h)
 
-pub seq_advance_fresh_nonce :
-    (iv_lo old_seq new_seq : ℕ)
-    → seq_advanced old_seq new_seq
-    → record_nonce_lo iv_lo old_seq ≢ record_nonce_lo iv_lo new_seq
-seq_advance_fresh_nonce iv_lo old_seq new_seq hadv hcoll =
-    let eq_seq = tls13_nonce_injective iv_lo old_seq new_seq hcoll in
-    absurd (omega (hadv, eq_seq))</pre>
+pub fn mont_inv64(m0: u64) -&gt; u64
+    ensures {
+        (result ≡ specs.spec_mont_inv64 m0)
+        × (m0 % 2 ≡ 1 → (1 + m0 * result) % specs.WORD64 ≡ 0)
+    }
+
+pub cios_shift_exact :
+    (t0 m0 n0 : ℕ) → (1 + m0 * n0) % WORD64 ≡ 0
+    → WORD64 * ((t0 + cios_q t0 n0 * m0) / WORD64) ≡ t0 + cios_q t0 n0 * m0</pre>
           </article>
 
           <article class="specimen">
             <div class="specimen-meta">
-              <h3>ChaCha20 keystream round-trip involution</h3>
+              <h3>Curve25519 GF(2<sup>255</sup>&nbsp;−&nbsp;19) and Poly1305 GF(2<sup>130</sup>&nbsp;−&nbsp;5) ring homomorphisms</h3>
+              <p class="specimen-path">x25519/specs/Lib.antt · chacha_poly/specs/Lib.antt</p>
+              <p class="specimen-desc">Executable 5-limb radix-2<sup>51</sup> X25519 operations (<code>fe_carry</code>, <code>fe_add</code>, <code>4p</code>-biased <code>fe_sub</code>, <code>fe_mul</code>) and 3-limb radix-2<sup>44</sup> <code>poly1305_mul_step</code> prove exact modular congruence alongside limb overflow bounds.</p>
+            </div>
+            <pre class="code-well">pub fe_mul_congruent :
+    (a b : FeVal)
+    → fe_eval (spec_fe_carry (mul_t0 a b) (mul_t1 a b)
+        (mul_t2 a b) (mul_t3 a b) (mul_t4 a b)) % P25519
+      ≡ fe_eval a * fe_eval b % P25519
+
+pub poly1305_step_congruent :
+    (st : PolyState) → (m0 m1 m2 : ℕ)
+    → st.s1 ≡ st.r1 * 20 → st.s2 ≡ st.r2 * 20
+    → poly_h (spec_poly_step st m0 m1 m2) % P1305
+      ≡ (poly_h st + poly_m m0 m1 m2) * poly_r st % P1305</pre>
+          </article>
+
+          <article class="specimen">
+            <div class="specimen-meta">
+              <h3>96-bit TLS 1.3 wire-nonce injectivity</h3>
               <p class="specimen-path">chacha_poly/specs/Lib.antt</p>
-              <p class="specimen-desc"><code>IsChaCha20Xor</code> relates every output byte to the RFC 8439 20-round ChaCha20 block function at <code>(counter + pos / 64) % 2^32</code>. Composing encryption and decryption under identical parameters recovers every byte of <code>pt</code>.</p>
+              <p class="specimen-desc">RFC 8446 §5.3 XORs the 8 big-endian bytes of the 64-bit sequence counter into bytes <code>4..12</code> of the 12-byte traffic IV. <code>be64_reconstruct</code> and <code>tls13_record_nonce_injective_96</code> prove that distinct sequence counters never produce colliding 12-byte wire nonces.</p>
             </div>
-            <pre class="code-well">pub chacha20_xor_roundtrip :
-    (key : List ℕ) → (counter : ℕ) → (nonce pt ct dec : List ℕ)
-    → IsChaCha20Xor key counter nonce pt ct
-    → IsChaCha20Xor key counter nonce ct dec
-    → (length dec ≡ length pt)
-      × ((i : ℕ) → i &lt; length pt → get_or dec i 0 ≡ get_or pt i 0)
-chacha20_xor_roundtrip key counter nonce pt ct dec h1 h2 =
-    (h2.0 ∙ h1.0, λ i hi.
-      let hct : i &lt; length ct = rw h1.0 hi in
-      h2.1 i hct
-      ∙ ap (λ x. bit_xor x (keystream_byte key counter nonce i)) (h1.1 i hi)
-      ∙ bit_xor_cancel_right (get_or pt i 0) (keystream_byte key counter nonce i))</pre>
+            <pre class="code-well">pub tls13_record_nonce_injective_96 :
+    (iv : List ℕ) → (seq1 seq2 : ℕ)
+    → seq1 &lt; 2 ^ 64 → seq2 &lt; 2 ^ 64
+    → spec_tls13_record_nonce iv seq1 ≡ spec_tls13_record_nonce iv seq2
+    → seq1 ≡ seq2
+tls13_record_nonce_injective_96 iv seq1 seq2 h1 h2 heq =
+    let b0 = xor_inj_left (get_or iv 4 0) _ _ (ap (λ xs. get_or xs 4 0) heq) in
+    let b1 = xor_inj_left (get_or iv 5 0) _ _ (ap (λ xs. get_or xs 5 0) heq) in
+    let b2 = xor_inj_left (get_or iv 6 0) _ _ (ap (λ xs. get_or xs 6 0) heq) in
+    let b3 = xor_inj_left (get_or iv 7 0) _ _ (ap (λ xs. get_or xs 7 0) heq) in
+    let b4 = xor_inj_left (get_or iv 8 0) _ _ (ap (λ xs. get_or xs 8 0) heq) in
+    let b5 = xor_inj_left (get_or iv 9 0) _ _ (ap (λ xs. get_or xs 9 0) heq) in
+    let b6 = xor_inj_left (get_or iv 10 0) _ _ (ap (λ xs. get_or xs 10 0) heq) in
+    let b7 = xor_inj_left (get_or iv 11 0) _ _ (ap (λ xs. get_or xs 11 0) heq) in
+    let r1 = be64_reconstruct seq1 h1 in
+    let r2 = be64_reconstruct seq2 h2 in
+    omega (r1, r2, b0, b1, b2, b3, b4, b5, b6, b7)</pre>
           </article>
 
           <article class="specimen">
             <div class="specimen-meta">
-              <h3>Constant-time verify-before-decrypt AEAD</h3>
-              <p class="specimen-path">chacha_poly/src/lib.rt</p>
-              <p class="specimen-desc"><code>open_in_place</code> authenticates the 16-byte Poly1305 tag via constant-time accumulator <code>ct_eq_16</code> before invoking <code>chacha20_xor</code>. When authentication fails (<code>result ≡ false</code>), the postcondition proves the buffer remains untouched (<code>data.new ≡ data.old</code>).</p>
+              <h3>Constant-time verify-before-decrypt AEAD and round-trip completeness</h3>
+              <p class="specimen-path">chacha_poly/src/lib.rt · chacha_poly/specs/Lib.antt</p>
+              <p class="specimen-desc"><code>open_in_place</code> authenticates the 16-byte Poly1305 tag via <code>ct_eq_16</code> before invoking <code>chacha20_xor</code>. <code>aead_authenticated_roundtrip</code> proves byte-exact recovery under valid tags, while <code>aead_forgery_preserves_ciphertext</code> proves mismatched tags return <code>false</code> with <code>out ≡ ct</code>.</p>
             </div>
             <pre class="code-well">pub fn open_in_place(
-    key: &amp;[u8; 32],
-    nonce: &amp;[u8; 12],
-    aad: &amp;[u8],
-    data: &amp;mut [u8],
-    tag: &amp;[u8; 16],
+    key: &amp;[u8; 32], nonce: &amp;[u8; 12], aad: &amp;[u8],
+    data: &amp;mut [u8], tag: &amp;[u8; 16],
 ) -&gt; bool
     ensures {
         (result ≡ true → specs.IsChaCha20Xor key.now 1 nonce.now data.old data.new)
         × (result ≡ false → data.new ≡ data.old)
     }
-{
-    let otk = poly1305_key_gen(key, nonce);
-    let expected = compute_aead_tag(&amp;otk, aad, data);
-    if ct_eq_16(tag, &amp;expected) {
-        chacha20_xor(key, 1, nonce, data);
-        true
-    } else {
-        false
-    }
-}</pre>
+
+pub aead_forgery_preserves_ciphertext :
+    (mac : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ)
+    → (key nonce aad ct out bad_tag : List ℕ) → (ok : Bool)
+    → bad_tag ≢ mac key nonce aad ct
+    → IsAeadOpened mac key nonce aad ct bad_tag ok out
+    → (ok ≡ false) × (out ≡ ct)</pre>
           </article>
 
           <article class="specimen">
             <div class="specimen-meta">
-              <h3>Incremental HTTP/1.1 chunk cursor and Montgomery guards</h3>
-              <p class="specimen-path">http/specs/Lib.antt · bigint/specs/Lib.antt</p>
-              <p class="specimen-desc"><code>chunk_cursor_trans</code> proves that advancing the streaming HTTP/1.1 chunked-transfer cursor preserves valid slice bounds without re-scanning earlier chunks, while <code>odd_word_nonzero</code> guards 64-bit CIOS Montgomery modular reduction.</p>
+              <h3>Irreversible multi-hop redirect credential stripping</h3>
+              <p class="specimen-path">url/specs/Lib.antt · cli/specs/Lib.antt</p>
+              <p class="specimen-desc"><code>same_origin_trans</code> completes the RFC 6454 origin equivalence relation, and <code>auth_chain_cross_hop_strips</code> proves that any cross-origin redirect hop disables credential forwarding permanently—even if a later hop redirects back to the initial origin (<code>A -&gt; B -&gt; A</code>).</p>
             </div>
-            <pre class="code-well">pub chunk_cursor_trans :
-    (c0 c1 c2 cap : ℕ)
-    → leb c0 c1 ≡ true
-    → leb c1 c2 ≡ true
-    → leb c2 cap ≡ true
-    → (leb c0 c2 &amp;&amp; leb c2 cap) ≡ true
-chunk_cursor_trans _ _ _ _ h01 h12 h2c = grind (h01, h12, h2c)
+            <pre class="code-well">pub same_origin_trans :
+    (a b c : ParsedUrl)
+    → same_origin_spec a b ≡ true
+    → same_origin_spec b c ≡ true
+    → same_origin_spec a c ≡ true
 
-pub odd_word_nonzero :
-    (m0 : ℕ) → m0 % 2 ≡ 1 → 1 ≤ m0
-odd_word_nonzero _ h = omega h</pre>
+pub auth_chain_cross_hop_strips :
+    (init : Bool) → (prefix suffix : List Bool)
+    → auth_chain_fold init (prefix ++ (false ∷ suffix)) ≡ false
+auth_chain_cross_hop_strips init [] suffix =
+    let step : init &amp;&amp; false ≡ false = grind in
+    rw step (auth_chain_irreversible suffix)
+auth_chain_cross_hop_strips init (h ∷ pre) suffix =
+    auth_chain_cross_hop_strips (init &amp;&amp; h) pre suffix</pre>
           </article>
         </div>
       </section>
@@ -451,9 +473,9 @@ bazel-bin/cli/curdle -s -o /dev/null \
                   <tr><td class="num">22</td><td>HTTP status <code>&gt;= 400</code> when <code>-f</code> / <code>--fail</code> is active</td></tr>
                   <tr><td class="num">23</td><td>Local file or standard output write error</td></tr>
                   <tr><td class="num">28</td><td>Connect timeout or <code>-m</code> transfer deadline exceeded</td></tr>
-                  <tr><td class="num">35</td><td>TLS 1.3 handshake, ALPN, record framing, or AEAD tag failure</td></tr>
+                  <tr><td class="num">35</td><td>TLS 1.3 handshake, downgrade sentinel, ALPN, or AEAD failure</td></tr>
                   <tr><td class="num">47</td><td>Redirect hop count exceeded <code>--max-redirs</code></td></tr>
-                  <tr><td class="num">56</td><td>Unexpected EOF before <code>Content-Length</code> or terminal chunk</td></tr>
+                  <tr><td class="num">56</td><td>Unexpected EOF before <code>Content-Length</code>, terminal chunk, or <code>close_notify</code></td></tr>
                   <tr><td class="num">60</td><td>X.509 certificate chain, SAN hostname, or signature check failed</td></tr>
                   <tr><td class="num">77</td><td>CA certificate bundle missing or invalid PEM</td></tr>
                 </tbody>

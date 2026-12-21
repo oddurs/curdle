@@ -916,7 +916,7 @@
           { label: "Sockets opened", value: "0 (aborted in pure verified parser)", mono: false }
         ]);
         renderTheorems(theoremList, [
-          { name: "no_crlf / no_crlf_append", detail: "blocks CR (0x0d) and LF (0x0a) in methods, targets, and headers" },
+          { name: "no_crlf_append", detail: "blocks CR (0x0d) and LF (0x0a) in methods, targets, and headers" },
           { name: "safe_filename_bytes", detail: "blocks '/', NUL, dot (.), and dot-dot (..) in -O output basenames" }
         ]);
         return;
@@ -1027,18 +1027,20 @@
 
       var theorems = [
         { name: "no_crlf_append", detail: "proves serialized request line and headers contain zero CR/LF injections" },
+        { name: "smuggling_te_cl_rejected", detail: "blocks HTTP/1.1 CL.TE and TE.CL framing desyncs (RFC 9112 §6.3)" },
         { name: "chunk_cursor_trans", detail: "proves incremental O(N) chunked body cursor stays within buffer bounds" }
       ];
       if (isHttps) {
-        theorems.push({ name: "seq_advance_fresh_nonce", detail: "proves per-record AEAD nonce freshness across sequence increments" });
-        theorems.push({ name: "chacha20_xor_roundtrip", detail: "proves ChaCha20 keystream encryption/decryption byte recovery" });
-        theorems.push({ name: "zero_shared_secret_rejected", detail: "rejects all-zero X25519 shared secrets (RFC 7748 §6.1)" });
+        theorems.push({ name: "tls13_record_nonce_injective_96", detail: "proves 12-byte RFC 8446 §5.3 wire nonces never collide across 2^64 records" });
+        theorems.push({ name: "fe_mul_congruent", detail: "proves GF(2^255-19) Curve25519 5-limb ring multiplication homomorphism" });
+        theorems.push({ name: "poly1305_step_congruent", detail: "proves GF(2^130-5) Poly1305 3-limb Horner evaluation congruence" });
+        theorems.push({ name: "aead_authenticated_roundtrip", detail: "proves verify-before-decrypt AEAD byte recovery and forgery no-op safety" });
         if (!o.insecure) {
-          theorems.push({ name: "odd_word_nonzero & validity_window_ordered", detail: "guards 64-bit CIOS Montgomery reduction and X.509 validity bounds" });
+          theorems.push({ name: "mont_inv64_spec_correct", detail: "proves 6-step 2-adic Hensel inverse and exact 64-bit CIOS Montgomery shift" });
         }
       }
-      if (res.req.hasAuth) {
-        theorems.push({ name: "base64_encode & should_forward_auth", detail: "encodes Basic credentials and strips them if origin changes on -L" });
+      if (res.req.hasAuth || o.followRedirects) {
+        theorems.push({ name: "auth_chain_cross_hop_strips", detail: "proves RFC 6454 origin equivalence and blocks A -> B -> A credential leaks" });
       }
       if (o.outputType === "remote") {
         theorems.push({ name: "safe_filename_snoc", detail: "proves extracted -O filename contains no '/' or NUL bytes" });

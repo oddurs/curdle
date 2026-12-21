@@ -1,7 +1,8 @@
 from Prim.Native.Nat use ℕ
 from native.Bool use leb
 from std.Bool use Bool, false, true, ◌&&◌
-from std.Path use ◌≡◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
 
 -- True when an HTTP status code is an error status (>= 400) under `-f` / `--fail`.
 abbrev pub is_http_error_status : ℕ → Bool
@@ -15,3 +16,25 @@ should_fail_http fail_flag status = fail_flag && is_http_error_status status
 pub no_http_failure_below_400 :
     (fail_flag : Bool) → (status : ℕ) → leb status 399 ≡ true → should_fail_http fail_flag status ≡ false
 no_http_failure_below_400 _ _ h = grind h
+
+-- Multi-hop `-L` redirect credential-forwarding state machine (`same_origin_chain && hop_same`).
+abbrev pub auth_chain_fold : Bool → List Bool → Bool
+auth_chain_fold acc [] = acc
+auth_chain_fold acc (hop_same ∷ rest) = auth_chain_fold (acc && hop_same) rest
+
+-- Irreversibility of credential stripping: once a redirect chain leaves the initial origin (`acc == false`),
+-- no subsequent redirect hop (including `A -> B -> A` boomerang redirects) can re-enable credentials.
+pub auth_chain_irreversible :
+    (hops : List Bool) → auth_chain_fold false hops ≡ false
+auth_chain_irreversible [] = refl
+auth_chain_irreversible (_ ∷ rest) = auth_chain_irreversible rest
+
+-- Any redirect chain containing a cross-origin hop (`false`) strips credentials at the end of the chain.
+pub auth_chain_cross_hop_strips :
+    (init : Bool) → (prefix suffix : List Bool)
+    → auth_chain_fold init (prefix ++ (false ∷ suffix)) ≡ false
+auth_chain_cross_hop_strips init [] suffix =
+    let step : init && false ≡ false = grind in
+    rw step (auth_chain_irreversible suffix)
+auth_chain_cross_hop_strips init (h ∷ pre) suffix =
+    auth_chain_cross_hop_strips (init && h) pre suffix

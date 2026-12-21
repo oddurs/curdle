@@ -104,9 +104,7 @@ fn from_be_64(bytes: &[u8]) -> Option<[u64; 64]> {
 fn to_be_64(val: &[u64; 64], out_len: usize) -> Option<Vec<u8>>
     ensures { specs.ToBePost result out_len }
 {
-    if out_len > 512 {
-        return None;
-    }
+    if out_len > 512 { return None; }
     let mut out = Vec::new();
     let mut idx: usize = 0;
     'store: while idx < out_len {
@@ -120,17 +118,21 @@ fn to_be_64(val: &[u64; 64], out_len: usize) -> Option<Vec<u8>>
     Some(out)
 }
 
-/// Compute `-m0^{-1} mod 2^64` for an odd 64-bit modulus low limb via Newton-Raphson lifting.
+/// Compute `-m0^{-1} mod 2^64` for an odd 64-bit modulus low limb via 2-adic Hensel lifting.
 #[inline(always)]
-pub fn mont_inv64(m0: u64) -> u64 {
-    let mut inv: u64 = 1;
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
-    0u64.wrapping_sub(inv)
+pub fn mont_inv64(m0: u64) -> u64
+    ensures {
+        (result ≡ specs.spec_mont_inv64 m0)
+        × (m0 % 2 ≡ 1 → (1 + m0 * result) % specs.WORD64 ≡ 0)
+    }
+{
+    let mut n: u64 = 1;
+    n = n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)));
+    n = n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)));
+    n = n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)));
+    n = n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)));
+    n = n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)));
+    n.wrapping_mul(2u64.wrapping_add(m0.wrapping_mul(n)))
 }
 
 fn mod_double_w64(a: &[u64; 64], m: &[u64; 64], w: usize) -> [u64; 64]

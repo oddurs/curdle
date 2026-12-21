@@ -1,6 +1,6 @@
-from Prim.Native.Nat use ℕ
-from native.Bool use leb
-from std.Bool use true, ◌&&◌
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, not, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Path use ◌≡◌
 
@@ -19,3 +19,25 @@ pub chunk_cursor_trans :
     → leb c2 cap ≡ true
     → (leb c0 c2 && leb c2 cap) ≡ true
 chunk_cursor_trans _ _ _ _ h01 h12 h2c = grind (h01, h12, h2c)
+
+-- RFC 9112 §6.3 HTTP/1.1 header framing predicate rejecting `Transfer-Encoding` + `Content-Length` desyncs
+-- and stacked `Transfer-Encoding` headers.
+abbrev pub valid_framing_counts : ℕ → ℕ → Bool
+valid_framing_counts te_count cl_count =
+    not (ltb 0 te_count && ltb 0 cl_count) && leb te_count 1
+
+-- RFC 9112 §6.3 `CL.TE` / `TE.CL` request- and response-smuggling exclusion:
+-- Any message carrying both `Transfer-Encoding` and `Content-Length` is rejected.
+pub smuggling_te_cl_rejected :
+    (te_count cl_count : ℕ)
+    → 1 ≤ te_count
+    → 1 ≤ cl_count
+    → valid_framing_counts te_count cl_count ≡ false
+smuggling_te_cl_rejected _ _ hte hcl = grind (hte, hcl)
+
+-- Stacked `Transfer-Encoding` headers (`te_count >= 2`) are unconditionally rejected.
+pub stacked_te_rejected :
+    (te_count cl_count : ℕ)
+    → 2 ≤ te_count
+    → valid_framing_counts te_count cl_count ≡ false
+stacked_te_rejected _ _ hte = grind hte

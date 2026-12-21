@@ -1,20 +1,78 @@
 from Prim.Native.Nat use ℕ
 from Rattle.curdle_spec.specs.BytePredicates use
-    eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, safe_filename_bytes
+    eq_ascii_ci, eq_ascii_ci_refl, eq_ascii_ci_sym, eq_ascii_ci_trans, is_no_crlf_byte,
+    is_safe_filename_byte, no_crlf, safe_filename_bytes
 from Rattle.curdle_url.types use Http, Https, ParsedUrl, Scheme
 from native.Bool use eqb
 from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
 
 pub from Rattle.curdle_spec.specs.BytePredicates use
-    eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, safe_filename_bytes
+    eq_ascii_ci, eq_ascii_ci_refl, eq_ascii_ci_sym, eq_ascii_ci_trans, is_no_crlf_byte,
+    is_safe_filename_byte, no_crlf, safe_filename_bytes
 
 abbrev pub scheme_eq : Scheme → Scheme → Bool
 scheme_eq Http Http = true
 scheme_eq Https Https = true
 scheme_eq _ _ = false
 
+pub scheme_eq_refl : (s : Scheme) → scheme_eq s s ≡ true
+scheme_eq_refl Http = refl
+scheme_eq_refl Https = refl
+
+pub scheme_eq_sym : (a b : Scheme) → scheme_eq a b ≡ scheme_eq b a
+scheme_eq_sym Http Http = refl
+scheme_eq_sym Http Https = refl
+scheme_eq_sym Https Http = refl
+scheme_eq_sym Https Https = refl
+
+pub scheme_eq_trans :
+    (a b c : Scheme) → scheme_eq a b ≡ true → scheme_eq b c ≡ true → scheme_eq a c ≡ true
+scheme_eq_trans Http Http Http _ _ = refl
+scheme_eq_trans Http Http Https _ hbc = hbc
+scheme_eq_trans Http Https _ hab _ = absurd (grind hab)
+scheme_eq_trans Https Http _ hab _ = absurd (grind hab)
+scheme_eq_trans Https Https Http _ hbc = hbc
+scheme_eq_trans Https Https Https _ _ = refl
+
 abbrev pub same_origin_spec : ParsedUrl → ParsedUrl → Bool
 same_origin_spec a b =
     scheme_eq a.scheme b.scheme
     && eqb a.port b.port
     && eq_ascii_ci a.host b.host
+
+-- RFC 6454 `same_origin_spec` is reflexive.
+pub same_origin_refl : (u : ParsedUrl) → same_origin_spec u u ≡ true
+same_origin_refl u =
+    let hs = scheme_eq_refl u.scheme in
+    let hh = eq_ascii_ci_refl u.host in
+    grind (hs, hh)
+
+-- RFC 6454 `same_origin_spec` is symmetric.
+pub same_origin_sym : (a b : ParsedUrl) → same_origin_spec a b ≡ same_origin_spec b a
+same_origin_sym a b =
+    let hs = scheme_eq_sym a.scheme b.scheme in
+    let hh = eq_ascii_ci_sym a.host b.host in
+    grind (hs, hh)
+
+-- RFC 6454 `same_origin_spec` is transitive (completing the origin equivalence relation).
+pub same_origin_trans :
+    (a b c : ParsedUrl)
+    → same_origin_spec a b ≡ true
+    → same_origin_spec b c ≡ true
+    → same_origin_spec a c ≡ true
+same_origin_trans a b c hab hbc =
+    let hs_ab : scheme_eq a.scheme b.scheme ≡ true = grind hab in
+    let hs_bc : scheme_eq b.scheme c.scheme ≡ true = grind hbc in
+    let hs_ac = scheme_eq_trans a.scheme b.scheme c.scheme hs_ab hs_bc in
+    let hp_ac : eqb a.port c.port ≡ true = grind (hab, hbc) in
+    let hh_ab : eq_ascii_ci a.host b.host ≡ true = grind hab in
+    let hh_bc : eq_ascii_ci b.host c.host ≡ true = grind hbc in
+    let hh_ac = eq_ascii_ci_trans a.host b.host c.host hh_ab hh_bc in
+    grind (hs_ac, hp_ac, hh_ac)
+
+-- Any HTTPS -> HTTP downgrade or port change denies `same_origin_spec`.
+pub cross_port_denies_origin :
+    (a b : ParsedUrl) → a.port ≢ b.port → same_origin_spec a b ≡ false
+cross_port_denies_origin _ _ hne = grind hne

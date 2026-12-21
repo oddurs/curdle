@@ -10,7 +10,7 @@ HTTP/1.1 and TLS 1.3 command-line transfer client written in Rattle and proved i
 
 ---
 
-`curdle` implements a verified subset of `curl` with zero C or Rust foreign-function dependencies (`cc_deps` and `rust_deps` stay unset). All eleven protocol, parser, and cryptographic libraries prove total termination and panic freedom (`#![total]`). The `curdle` executable proves panic freedom (`#![never_panics]`, `-O3 --whole-program`) and compiles to a `507.9 KiB` static-PIE `x86_64-linux` ELF binary with an unconditional machine-code verdict (`proved = True`, zero axioms, zero proof holes).
+`curdle` implements a verified subset of `curl` with zero C or Rust foreign-function dependencies (`cc_deps` and `rust_deps` stay unset). All eleven protocol, parser, and cryptographic libraries prove total termination and panic freedom (`#![total]`), including machine-checked finite-field ring homomorphisms over $\mathbb{F}_{2^{255}-19}$ and $\mathbb{F}_{2^{130}-5}$ and 2-adic Hensel lifting for 64-bit Montgomery arithmetic. The `curdle` executable proves panic freedom (`#![never_panics]`, `-O3 --whole-program`) and compiles to a `507.9 KiB` static-PIE `x86_64-linux` ELF binary with an unconditional machine-code verdict (`proved = True`, zero axioms, zero proof holes).
 
 ## Quickstart
 
@@ -32,7 +32,7 @@ bazel-bin/cli/curdle -s -o /dev/null \
   -w '%{scheme} %{http_code} tls=%{time_appconnect}s total=%{time_total}s rate=%{speed_download}B/s\n' \
   https://example.com/
 
-# Follow 3xx redirects; cross-origin hops strip Basic credentials automatically
+# Follow 3xx redirects; cross-origin hops strip Basic credentials irreversibly
 bazel-bin/cli/curdle -L -u user:secret https://example.com/login
 
 # Pin an explicit PEM trust anchor bundle and post a request body
@@ -55,43 +55,42 @@ Measured with `./scripts/task bench` ([scripts/bench](scripts/bench)) on `x86_64
 
 Key architectural properties behind these numbers:
 
-- **64-bit CIOS Montgomery and Shamir ECDSA arithmetic** (`curdle_bigint`): RSA-2048/3072/4096 and NIST P-256/P-384 X.509 and `CertificateVerify` checks run word-level 64×64→128-bit Montgomery reductions and simultaneous double-scalar Jacobian point multiplication under `#![total]`.
+- **64-bit CIOS Montgomery and Shamir ECDSA arithmetic** (`curdle_bigint`): RSA-2048/3072/4096 and NIST P-256/P-384 X.509 and `CertificateVerify` checks run word-level 64×64→128-bit Montgomery reductions (`mont_inv64_spec_correct`, `cios_low_limb_cancels`) and simultaneous double-scalar Jacobian point multiplication under `#![total]`.
 - **Coalesced TLS 1.3 flight and in-place AEAD record sealing** (`curdle_tls13`, `curdle`): `seal_record` encrypts in place into one pre-sized frame buffer, and `curdle` enables `TCP_NODELAY` and coalesces the TLS 1.3 `Client Finished` record with the HTTP/1.1 request in a single `write(2)` burst.
 - **Constant-memory (`O(1)`) streaming and `O(N)` chunk cursor** (`curdle_http`, `curdle`): Decrypted `Content-Length`, `chunked`, and `UntilEof` payloads stream straight to the output file descriptor (`13,220 KiB` peak child RSS regardless of payload size), while `decode_chunked_from` advances an incremental verified cursor without re-scanning earlier chunks.
 
 ## Verification ledger
 
-Every crate stays under 1,000 lines so incremental proofs remain fast and well below the 50,000,000-step kernel limit. `./scripts/task lint` runs cold `antt check --no-cache` across all 11 AnTT specification libraries (66 admitted declarations).
+Every crate stays under 1,000 lines so incremental proofs remain fast and well below the 50,000,000-step kernel limit. `./scripts/task lint` runs cold `antt check --no-cache` across all 11 standalone AnTT specification libraries (`143` admitted declarations, plus `9` Bazel-checked origin equivalence declarations in `url/specs/Lib.antt` = `152` specification declarations total).
 
 | Crate | Path | Lines | Verdict mode | AnTT decls | Verified scope |
 | :--- | :--- | ---: | :--- | ---: | :--- |
-| `curdle_spec` | `spec/` | 5 | `#![total]` | 11 | Shared byte predicates (`no_crlf`, `safe_filename_bytes`, `eq_ascii_ci`) and algebraic lemmas |
+| `curdle_spec` | `spec/` | 5 | `#![total]` | 16 | Byte predicates (`no_crlf`, `safe_filename_bytes`) and `eq_ascii_ci` lowercase-quotient equivalence relation |
 | `curdle_encoding` | `encoding/` | 440 | `#![total]` | 5 | RFC 4648 Base64 codec, ASCII case-folding, bounded decimal and hex parsers |
-| `curdle_url` | `url/` | 886 | `#![total]` | — | RFC 3986 HTTP/HTTPS URL parser, IPv4/IPv6 authority rules, relative `Location` resolver, effective URL formatter |
+| `curdle_url` | `url/` | 886 | `#![total]` | 9* | RFC 3986 HTTP/HTTPS parser, IPv4/IPv6 authority rules, RFC 6454 `same_origin` equivalence (`same_origin_trans`) |
 | `curdle_args` | `args/` | 734 | `#![total]` | 1 | `curl`-compatible flag parser, CRLF-free method validator, `-w` microsecond telemetry formatter (`speed_denom_positive`) |
-| `curdle_http` | `http/` | 992 | `#![total]` | 2 | RFC 9110 / RFC 9112 request serializer, response head parser, redirect state machine, `O(N)` chunk cursor (`chunk_cursor_trans`) |
+| `curdle_http` | `http/` | 992 | `#![total]` | 5 | RFC 9110 / RFC 9112 serializer & parser, `CL.TE`/`TE.CL` smuggling exclusion (`smuggling_te_cl_rejected`), `O(N)` chunk cursor |
 | `curdle_sha2` | `sha2/` | 796 | `#![total]` | 3 | FIPS 180-4 SHA-256 / SHA-384 / SHA-512, RFC 2104 HMAC, RFC 5869 HKDF, RFC 8446 `HKDF-Expand-Label` |
-| `curdle_chacha_poly` | `chacha_poly/` | 567 | `#![total]` | 21 | RFC 8439 ChaCha20, Poly1305 (`LimbsValid` bounds), constant-time verify-then-decrypt `AEAD_CHACHA20_POLY1305` |
-| `curdle_x25519` | `x25519/` | 506 | `#![total]` | 4 | RFC 7748 X25519 5×51-bit Montgomery ladder and non-zero shared-secret enforcement |
-| `curdle_bigint` | `bigint/` | 996 | `#![total]` | 5 | 64-bit CIOS Montgomery modular arithmetic for RSA-2048/3072/4096 and Shamir NIST P-256 / P-384 ECDSA (`odd_word_nonzero`) |
-| `curdle_x509` | `x509/` | 997 | `#![total]` | 3 | ASN.1 DER reader, PEM CA bundle parser, RFC 6125 SAN matcher, 64-step backtracking X.509 chain verifier |
-| `curdle_tls13` | `tls13/` | 991 | `#![total]` | 8 | RFC 8446 TLS 1.3 handshake, ALPN `http/1.1`, in-place `TLS_CHACHA20_POLY1305_SHA256` record layer, post-handshake `KeyUpdate` |
-| `curdle` | `cli/` | 996 | `#![never_panics]` | 3 | `TCP_NODELAY` & TLS 1.3 streaming transport, 4-distro Linux CA loader, redirect driver, `-w` telemetry, `curl` exit codes |
-| **Total** | **12 crates** | **8,906** | **`proved = True`** | **66** | **Zero C/Rust FFI (`cc_deps` unset, `rust_deps` unset)** |
+| `curdle_chacha_poly` | `chacha_poly/` | 572 | `#![total]` | 38 | RFC 8439 ChaCha20, Poly1305 $\mathbb{F}_{2^{130}-5}$ Horner congruence, AEAD round-trip & forgery no-op, 96-bit wire-nonce injectivity |
+| `curdle_x25519` | `x25519/` | 524 | `#![total]` | 25 | RFC 7748 Curve25519 $\mathbb{F}_{2^{255}-19}$ 5-limb carry/add/sub/mul ring homomorphisms and non-zero DH enforcement |
+| `curdle_bigint` | `bigint/` | 998 | `#![total]` | 22 | 6-step 2-adic Hensel inverse (`mont_inv64_spec_correct`), CIOS cancellation, RSA-2048/3072/4096 & Shamir P-256 / P-384 ECDSA |
+| `curdle_x509` | `x509/` | 997 | `#![total]` | 6 | ASN.1 DER reader, PEM CA bundle parser, RFC 6125 SAN matcher, 64-step DFS chain verifier, `pathLenConstraint` monotonicity |
+| `curdle_tls13` | `tls13/` | 994 | `#![total]` | 16 | RFC 8446 TLS 1.3 handshake, `DOWNGRD` sentinel defense, ALPN `http/1.1`, `TLS_CHACHA20_POLY1305_SHA256`, `KeyUpdate` |
+| `curdle` | `cli/` | 996 | `#![never_panics]` | 6 | `TCP_NODELAY` & TLS 1.3 streaming transport, irreversible redirect auth stripping (`auth_chain_cross_hop_strips`), `-w` telemetry |
+| **Total** | **12 crates** | **8,934** | **`proved = True`** | **152** | **143 cold `antt --no-cache` + 9* Bazel `curdle_url`; zero C/Rust FFI** |
 
-## Machine-checked security and safety theorems
+## Machine-checked algebraic and protocol theorems
 
 Selected theorems proved in `*/specs/*.antt` and enforced on executable Rattle functions via `requires` and `ensures` contracts:
 
-- **`chacha20_xor_roundtrip`** (`chacha_poly/specs/Lib.antt`): Applying RFC 8439 ChaCha20 keystream XOR encryption and decryption under identical `(key, counter, nonce)` recovers the exact plaintext length and every plaintext byte.
-- **`open_in_place` verify-before-decrypt** (`chacha_poly/src/lib.rt`): `AEAD_CHACHA20_POLY1305` compares the 16-byte Poly1305 tag in constant time before running `chacha20_xor`; on tag mismatch (`result ≡ false`), `data.new ≡ data.old` holds unconditionally.
-- **`tls13_nonce_injective` and `seq_advance_fresh_nonce`** (`tls13/specs/Lib.antt`): RFC 8446 §5.3 record nonce derivation (`iv_lo XOR seq`) is injective in `seq`, and `seq_advanced` (`new_seq ≡ old_seq + 1`) guarantees `record_nonce_lo iv_lo old_seq ≢ record_nonce_lo iv_lo new_seq`.
-- **`sealed_fragment_within_bounds`** (`tls13/specs/Lib.antt`): Every TLSPlaintext fragment up to `16,384` bytes (`2^14`) seals into a valid TLSCiphertext fragment inside `[17, 16640]`.
-- **`zero_shared_secret_rejected`** (`x25519/specs/Lib.antt`): An all-zero 32-byte Curve25519 Diffie-Hellman output refutes `NonZeroDhPost (some ...)` (`⊥`), ruling out low-order point contributive attacks (RFC 7748 §6.1).
-- **`odd_word_nonzero`, `chunk_cursor_trans`, and `speed_denom_positive`** (`bigint/specs/Lib.antt`, `http/specs/Lib.antt`, `args/specs/Lib.antt`): Odd Montgomery modulus words satisfy `1 <= m0`, incremental HTTP chunked cursors preserve transitivity within buffer bounds, and `-w` download speed formatting clamps zero-microsecond intervals to `1 us`.
-- **`no_crlf_append` and `no_crlf_snoc`** (`spec/specs/BytePredicates.antt`, `encoding/specs/Lib.antt`): Request methods, targets, header names, and header values preserve CRLF freedom under concatenation, preventing HTTP header smuggling.
-- **`validity_window_ordered`** (`x509/specs/Lib.antt`): Any X.509 certificate accepted by `valid_at_time` satisfies `not_before <= not_after`.
-- **`no_http_failure_below_400`** (`cli/specs/Lib.antt`): HTTP status codes `<= 399` never trigger `-f` / `--fail` exit code `22`.
+- **`mont_inv64_spec_correct`, `cios_low_limb_cancels`, and `cios_shift_exact`** (`bigint/specs/Lib.antt`, `bigint/src/lib.rt`): Six 64-bit wrapped steps of the positive 2-adic Hensel recurrence $n_{k+1} = n_k (2 + m_0 n_k) \bmod 2^{64}$ satisfy $(1 + m_0 \cdot \text{mont\_inv64}(m_0)) \bmod 2^{64} \equiv 0$ for every odd modulus word $m_0$, guaranteeing $(t_0 + q \cdot m_0) \bmod 2^{64} \equiv 0$ (zero remainder lost on right-shift `>> 64`) and carry $< 2^{64}$ (`cios_carry_bounded`).
+- **`fe_carry_congruent`, `fe_add_congruent`, `fe_sub_congruent`, and `fe_mul_congruent`** (`x25519/specs/Lib.antt`, `x25519/src/lib.rt`): Executable 5-limb radix-$2^{51}$ Curve25519 field operations (`fe_carry`, `fe_add`, `4p`-biased `fe_sub`, `fe_mul_a24`, `fe_mul`, `fe_sq`) preserve exact integer valuation congruence modulo $2^{255} - 19$.
+- **`poly1305_step_congruent`** (`chacha_poly/specs/Lib.antt`, `chacha_poly/src/lib.rt`): Executable 3-limb radix-$2^{44}$ `poly1305_mul_step` satisfies $\text{poly\_h}(st_{\text{new}}) \bmod (2^{130} - 5) \equiv ((\text{poly\_h}(st_{\text{old}}) + m) \cdot r) \bmod (2^{130} - 5)$.
+- **`aead_authenticated_roundtrip` and `aead_forgery_preserves_ciphertext`** (`chacha_poly/specs/Lib.antt`, `chacha_poly/src/lib.rt`): Sealing `(key, nonce, aad, pt)` and opening with the resulting tag recovers every byte of `pt`, while any modified tag (`bad_tag ≢ mac`) returns `false` before decryption and preserves the ciphertext buffer untouched (`data.new ≡ data.old`).
+- **`tls13_record_nonce_injective_96` and `epoch_ordered_fresh_nonces`** (`chacha_poly/specs/Lib.antt`, `tls13/specs/Lib.antt`): Executable 12-byte `tls13_record_nonce(iv, seq)` is injective across the entire 64-bit sequence space (`seq < 2^64`), and any two ordered records `seq1 < seq2` in an epoch use distinct AEAD nonces.
+- **`downgrade_tls12_sentinel_caught` and `downgrade_tls11_sentinel_caught`** (`tls13/specs/Lib.antt`, `tls13/src/lib.rt`): Constant-time 8-byte `is_downgrade_random` detects RFC 8446 §4.1.3 `DOWNGRD\x01` and `DOWNGRD\x00` tails in `ServerHello.random`.
+- **`eq_ascii_ci_iff_lower_eq`, `same_origin_trans`, and `auth_chain_cross_hop_strips`** (`spec/specs/BytePredicates.antt`, `url/specs/Lib.antt`, `cli/specs/Lib.antt`): Case-insensitive hostname comparison is a quotient equivalence relation (`eq_ascii_ci xs ys ≡ true ↔ to_lower(xs) ≡ to_lower(ys)`), RFC 6454 `same_origin_spec` is reflexive/symmetric/transitive, and any cross-origin redirect hop irreversibly strips `Authorization` credentials across all remaining hops (blocking `A -> B -> A` boomerang leaks).
+- **`smuggling_te_cl_rejected` and `zero_path_len_blocks_sub_ca`** (`http/specs/Lib.antt`, `x509/specs/Lib.antt`): HTTP/1.1 responses carrying both `Transfer-Encoding` and `Content-Length` are rejected (RFC 9112 §6.3), and X.509 `pathLenConstraint == 0` blocks subordinate intermediate CAs (RFC 5280 §4.2.1.9).
 
 ## Supported flags and exit codes
 
