@@ -1,0 +1,10 @@
+{
+  "name": "curdle_sha2",
+  "src": "specs",
+  "mounts": {
+    "Rattle.curdle_sha2.specs": ".",
+    "std": "../.rattle/antt/lib",
+    "native": "../.rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

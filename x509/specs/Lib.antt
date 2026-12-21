@@ -12,3 +12,10 @@ valid_at_time not_before not_after now_unix =
 pub valid_at_time_refl :
     (t : ℕ) → valid_at_time t t t ≡ true
 valid_at_time_refl _ = grind
+
+-- Any certificate valid at timestamp `t` necessarily has `not_before <= not_after`.
+pub validity_window_ordered :
+    (not_before not_after t : ℕ)
+    → valid_at_time not_before not_after t ≡ true
+    → leb not_before not_after ≡ true
+validity_window_ordered _ _ _ h = grind h

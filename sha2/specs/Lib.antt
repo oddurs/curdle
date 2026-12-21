@@ -1,10 +1,18 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use List, None, Option, Some, length, ⊤, ◌≡◌
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 abbrev pub HkdfExpandPost : Option (List ℕ) → ℕ → Type 0
-HkdfExpandPost (Some out) out_len = (length out ≡ out_len) × (out_len ≤ 8160)
-HkdfExpandPost None out_len = 8160 < out_len
+HkdfExpandPost (some out) out_len = (length out ≡ out_len) × (out_len ≤ 8160)
+HkdfExpandPost none out_len = 8160 < out_len
 
 abbrev pub LabelExpandPost : Option (List ℕ) → ℕ → Type 0
-LabelExpandPost (Some out) out_len = length out ≡ out_len
-LabelExpandPost None _ = ⊤
+LabelExpandPost (some out) out_len = length out ≡ out_len
+LabelExpandPost none _ = Unit {0}
+
+-- RFC 5869 §2.3 maximum HKDF-SHA256 output length (255 * 32 = 8160 bytes) never admits `none` below 8160.
+pub hkdf_expand_within_cap_nonempty :
+    (out_len : ℕ) → out_len ≤ 8160 → HkdfExpandPost none out_len → ⊥
+hkdf_expand_within_cap_nonempty _ hle hgt = absurd (omega (hle, hgt))

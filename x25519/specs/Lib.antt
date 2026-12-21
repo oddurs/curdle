@@ -1,6 +1,9 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
-from RattleGenerated.Prelude use List, None, Option, Some, ⊤, ◌≢◌
 from native.List use replicate
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl
 
 pub record FeVal : Type 0 where
   pub l0 : ℕ
@@ -18,5 +21,10 @@ FeValid f =
     × (f.l4 < 2 ^ 52)
 
 abbrev pub NonZeroDhPost : Option (List ℕ) → Type 0
-NonZeroDhPost (Some out) = out ≢ replicate 32 0
-NonZeroDhPost None = ⊤
+NonZeroDhPost (some out) = out ≢ replicate 32 0
+NonZeroDhPost none = Unit {0}
+
+-- RFC 7748 §6.1 all-zero shared secret cannot satisfy `NonZeroDhPost (some ...)`.
+pub zero_shared_secret_rejected :
+    NonZeroDhPost (some (replicate 32 0)) → ⊥
+zero_shared_secret_rejected h = h refl
