@@ -2,6 +2,7 @@ bazel-*
 MODULE.bazel.lock
 /target/
 /build/
+/dist/
 .antt-cache/
 .rattle
 .worktrees/

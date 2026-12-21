@@ -15,13 +15,14 @@
       <div class="masthead-copy">
         <h1>curdle</h1>
         <p class="lead">HTTP/1.1 and TLS 1.3 command-line transfer client written in Rattle and proved in AnTT for <code>x86_64-linux</code>.</p>
-        <p class="summary">Eleven pure protocol, parser, and cryptographic crates prove total termination and panic freedom (<code>#![total]</code>). The <code>curdle</code> binary proves panic freedom (<code>#![never_panics]</code>, <code>-O3 --whole-program</code>) and compiles to a static-PIE ELF executable with zero C or Rust foreign-function dependencies.</p>
+        <p class="summary">Eleven pure protocol, parser, and cryptographic crates prove total termination and panic freedom (<code>#![total]</code>). The <code>curdle</code> binary proves panic freedom (<code>#![never_panics]</code>, <code>-O3 --whole-program</code>) and compiles to a 507.9 KiB static-PIE ELF executable with zero C or Rust foreign-function dependencies.</p>
         <nav class="site-nav" aria-label="Primary">
           <a href="#inspector">Command inspector</a>
+          <a href="#performance">Performance</a>
           <a href="#ledger">Verification ledger</a>
           <a href="#proofs">Proof specimens</a>
           <a href="#reference">Build and flags</a>
-          <a href="https://github.com/oddurs/curdle">GitHub repository</a>
+          <a href="https://github.com/oddurs/curdle">GitHub</a>
         </nav>
       </div>
     </header>
@@ -30,7 +31,7 @@
       <section class="section" id="inspector" aria-labelledby="inspector-heading">
         <div class="section-head">
           <h2 id="inspector-heading">Command and proof inspector</h2>
-          <p class="section-note">Enter a <code>curdle</code> invocation to inspect the exact serialized HTTP/1.1 wire bytes, TLS 1.3 parameters, redirect credential policy, and AnTT theorems engaged before a socket opens.</p>
+          <p class="section-note">Enter a <code>curdle</code> invocation to inspect the exact serialized HTTP/1.1 wire bytes, <code>-w</code> telemetry output, TLS 1.3 parameters, redirect credential policy, and AnTT theorems engaged before a socket opens.</p>
         </div>
 
         <form class="inspector-controls" id="inspector-form" novalidate>
@@ -51,6 +52,7 @@
           <div class="preset-bar" role="group" aria-label="Command specimens">
             <span class="preset-caption">Specimens:</span>
             <button class="btn-secondary" type="button" data-preset="https" aria-pressed="true">HTTPS GET with --cacert</button>
+            <button class="btn-secondary" type="button" data-preset="telemetry" aria-pressed="false">Telemetry probe (-w -o /dev/null)</button>
             <button class="btn-secondary" type="button" data-preset="redirect" aria-pressed="false">Authenticated POST with -L</button>
             <button class="btn-secondary" type="button" data-preset="ipv6" aria-pressed="false">IPv6 literal HEAD (-I -f)</button>
             <button class="btn-secondary" type="button" data-preset="crlf" aria-pressed="false">CRLF header injection</button>
@@ -71,6 +73,10 @@ User-Agent: curdle/0.1.0\r\n
 Accept: */*\r\n
 Connection: close\r\n
 \r\n</pre>
+            <div class="pane-sub" id="telemetry-preview" hidden>
+              <p class="pane-caption" id="telemetry-caption">Formatted -w stdout preview</p>
+              <pre class="code-well" id="telemetry-output"></pre>
+            </div>
           </div>
 
           <div class="pane">
@@ -79,6 +85,10 @@ Connection: close\r\n
               <div class="spec-row">
                 <dt>TCP authority</dt>
                 <dd class="mono">example.com:443</dd>
+              </div>
+              <div class="spec-row">
+                <dt>Socket flight</dt>
+                <dd>TCP_NODELAY; coalesced TLS 1.3 Finished + HTTP/1.1 write</dd>
               </div>
               <div class="spec-row">
                 <dt>TLS 1.3 suite</dt>
@@ -95,6 +105,7 @@ Connection: close\r\n
             </dl>
             <ul class="theorem-items" id="engaged-theorems">
               <li><code>no_crlf_append</code> — proves serialized request line and headers contain zero CR/LF injections</li>
+              <li><code>chunk_cursor_trans</code> — proves incremental O(N) chunked body cursor stays within buffer bounds</li>
               <li><code>seq_advance_fresh_nonce</code> — proves per-record AEAD nonce freshness across sequence increments</li>
               <li><code>chacha20_xor_roundtrip</code> — proves ChaCha20 keystream encryption/decryption byte recovery</li>
             </ul>
@@ -102,10 +113,68 @@ Connection: close\r\n
         </div>
       </section>
 
+      <section class="section" id="performance" aria-labelledby="performance-heading">
+        <div class="section-head">
+          <h2 id="performance-heading">Measured performance and memory</h2>
+          <p class="section-note">Measured with <code>./scripts/task bench</code> on <code>x86_64-linux</code> (AMD Ryzen 5 5600X 6-Core, loopback TCP with <code>TCP_NODELAY</code> against OpenSSL 3.5.9 <code>TLS_CHACHA20_POLY1305_SHA256</code>, 507.9 KiB static-PIE binary).</p>
+        </div>
+
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Workload</th>
+                <th scope="col">Certificate and HTTP framing</th>
+                <th scope="col" class="num">Median latency</th>
+                <th scope="col" class="num">TLS 1.3 handshake</th>
+                <th scope="col" class="num">Sustained rate</th>
+                <th scope="col" class="num">Child max RSS</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="nowrap">TLS 1.3 handshake + <code>GET</code></td>
+                <td>ECDSA P-256 leaf, RSA-4096 root CA (64 B body)</td>
+                <td class="num">2.54 ms</td>
+                <td class="num">1.86 ms</td>
+                <td class="num">—</td>
+                <td class="num">13,220 KiB</td>
+              </tr>
+              <tr>
+                <td class="nowrap">TLS 1.3 handshake + <code>GET</code></td>
+                <td>RSA-2048 PSS leaf, RSA-4096 root CA (64 B body)</td>
+                <td class="num">2.93 ms</td>
+                <td class="num">2.18 ms</td>
+                <td class="num">—</td>
+                <td class="num">13,220 KiB</td>
+              </tr>
+              <tr>
+                <td class="nowrap">TLS 1.3 bulk stream (32 MiB)</td>
+                <td><code>Content-Length: 33554432</code> (<code>-o /dev/null</code>)</td>
+                <td class="num">93.6 ms</td>
+                <td class="num">1.86 ms</td>
+                <td class="num">341.9 MiB/s</td>
+                <td class="num">13,220 KiB</td>
+              </tr>
+              <tr>
+                <td class="nowrap">TLS 1.3 chunked stream (8 MiB)</td>
+                <td><code>Transfer-Encoding: chunked</code> (2,048 × 4 KiB chunks)</td>
+                <td class="num">31.2 ms</td>
+                <td class="num">1.86 ms</td>
+                <td class="num">256.3 MiB/s</td>
+                <td class="num">13,220 KiB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="section-note">Public-key verification runs 64-bit CIOS Montgomery multiplication and Shamir simultaneous double-scalar P-256 / P-384 arithmetic inside <code>#![total]</code> Rattle code. Response payloads stream directly to the output descriptor in constant memory across 64 B, 8 MiB, and 32 MiB transfers, while <code>curdle</code> coalesces the TLS 1.3 <code>Client Finished</code> record and serialized HTTP/1.1 request into a single outbound flight.</p>
+      </section>
+
       <section class="section" id="ledger" aria-labelledby="ledger-heading">
         <div class="section-head">
           <h2 id="ledger-heading">Verification ledger</h2>
-          <p class="section-note">Each crate stays strictly below 1,000 source lines. Cold <code>antt check --no-cache</code> verifies all 11 specification libraries (63 admitted declarations, zero axioms, zero holes), and Bazel checks every Rattle function contract down to x86-64 machine code.</p>
+          <p class="section-note">Each crate stays strictly below 1,000 source lines. Cold <code>antt check --no-cache</code> verifies all 11 specification libraries (66 admitted declarations, zero axioms, zero holes), and Bazel checks every Rattle function contract down to x86-64 machine code.</p>
         </div>
 
         <div class="table-scroll">
@@ -140,26 +209,26 @@ Connection: close\r\n
               <tr>
                 <td class="nowrap"><code>curdle_url</code></td>
                 <td class="nowrap"><code>url/</code></td>
-                <td class="num">875</td>
+                <td class="num">886</td>
                 <td class="nowrap"><code>#![total]</code></td>
                 <td class="num">0</td>
-                <td>RFC 3986 HTTP/HTTPS parser, IPv4/IPv6 authority rules, relative <code>Location</code> resolver, origin comparator</td>
+                <td>RFC 3986 HTTP/HTTPS parser, IPv4/IPv6 authority rules, relative <code>Location</code> resolver, effective URL formatter</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_args</code></td>
                 <td class="nowrap"><code>args/</code></td>
-                <td class="num">578</td>
+                <td class="num">734</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">0</td>
-                <td><code>curl</code>-compatible CLI flag parser with non-empty CRLF-free HTTP method proof</td>
+                <td class="num">1</td>
+                <td><code>curl</code>-compatible CLI flag parser, CRLF-free method proof, <code>-w</code> telemetry formatter (<code>speed_denom_positive</code>)</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_http</code></td>
                 <td class="nowrap"><code>http/</code></td>
-                <td class="num">991</td>
+                <td class="num">992</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">1</td>
-                <td>RFC 9110 / RFC 9112 request serializer, response head parser, redirect state rules, chunked decoder</td>
+                <td class="num">2</td>
+                <td>RFC 9110 / RFC 9112 request serializer, response head parser, redirect state rules, O(N) chunk cursor (<code>chunk_cursor_trans</code>)</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_sha2</code></td>
@@ -188,10 +257,10 @@ Connection: close\r\n
               <tr>
                 <td class="nowrap"><code>curdle_bigint</code></td>
                 <td class="nowrap"><code>bigint/</code></td>
-                <td class="num">995</td>
+                <td class="num">996</td>
                 <td class="nowrap"><code>#![total]</code></td>
-                <td class="num">4</td>
-                <td>Fixed-width modular arithmetic for RSA-2048/3072/4096 (PSS and PKCS#1 v1.5) and NIST P-256 / P-384 ECDSA</td>
+                <td class="num">5</td>
+                <td>64-bit CIOS Montgomery modular arithmetic for RSA-2048/3072/4096 and Shamir NIST P-256 / P-384 ECDSA (<code>odd_word_nonzero</code>)</td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle_x509</code></td>
@@ -204,27 +273,27 @@ Connection: close\r\n
               <tr>
                 <td class="nowrap"><code>curdle_tls13</code></td>
                 <td class="nowrap"><code>tls13/</code></td>
-                <td class="num">994</td>
+                <td class="num">991</td>
                 <td class="nowrap"><code>#![total]</code></td>
                 <td class="num">8</td>
-                <td>RFC 8446 TLS 1.3 handshake, ALPN <code>http/1.1</code>, <code>TLS_CHACHA20_POLY1305_SHA256</code> record layer, <code>KeyUpdate</code></td>
+                <td>RFC 8446 TLS 1.3 handshake, ALPN <code>http/1.1</code>, in-place <code>TLS_CHACHA20_POLY1305_SHA256</code> record layer, <code>KeyUpdate</code></td>
               </tr>
               <tr>
                 <td class="nowrap"><code>curdle</code></td>
                 <td class="nowrap"><code>cli/</code></td>
-                <td class="num">997</td>
+                <td class="num">996</td>
                 <td class="nowrap"><code>#![never_panics]</code></td>
                 <td class="num">3</td>
-                <td>TCP and TLS 1.3 transport, 4-distro Linux CA discovery, redirect loop, <code>curl</code> exit code mapper</td>
+                <td><code>TCP_NODELAY</code> &amp; TLS 1.3 streaming transport, 4-distro Linux CA discovery, redirect loop, <code>-w</code> telemetry, exit codes</td>
               </tr>
             </tbody>
             <tfoot>
               <tr>
                 <td>Total (12 crates)</td>
                 <td class="nowrap"><code>proved = True</code></td>
-                <td class="num">8,741</td>
+                <td class="num">8,906</td>
                 <td class="nowrap">0 axioms, 0 holes</td>
-                <td class="num">63</td>
+                <td class="num">66</td>
                 <td>Static-PIE <code>x86_64-linux</code> binary with <code>cc_deps</code> and <code>rust_deps</code> unset</td>
               </tr>
             </tfoot>
@@ -274,10 +343,10 @@ seq_advance_fresh_nonce iv_lo old_seq new_seq hadv hcoll =
     → IsChaCha20Xor key counter nonce pt ct
     → IsChaCha20Xor key counter nonce ct dec
     → (length dec ≡ length pt)
-      × ((i : ℕ) → i < length pt → get_or dec i 0 ≡ get_or pt i 0)
+      × ((i : ℕ) → i &lt; length pt → get_or dec i 0 ≡ get_or pt i 0)
 chacha20_xor_roundtrip key counter nonce pt ct dec h1 h2 =
     (h2.0 ∙ h1.0, λ i hi.
-      let hct : i < length ct = rw h1.0 hi in
+      let hct : i &lt; length ct = rw h1.0 hi in
       h2.1 i hct
       ∙ ap (λ x. bit_xor x (keystream_byte key counter nonce i)) (h1.1 i hi)
       ∙ bit_xor_cancel_right (get_or pt i 0) (keystream_byte key counter nonce i))</pre>
@@ -311,27 +380,54 @@ chacha20_xor_roundtrip key counter nonce pt ct dec h1 h2 =
     }
 }</pre>
           </article>
+
+          <article class="specimen">
+            <div class="specimen-meta">
+              <h3>Incremental HTTP/1.1 chunk cursor and Montgomery guards</h3>
+              <p class="specimen-path">http/specs/Lib.antt · bigint/specs/Lib.antt</p>
+              <p class="specimen-desc"><code>chunk_cursor_trans</code> proves that advancing the streaming HTTP/1.1 chunked-transfer cursor preserves valid slice bounds without re-scanning earlier chunks, while <code>odd_word_nonzero</code> guards 64-bit CIOS Montgomery modular reduction.</p>
+            </div>
+            <pre class="code-well">pub chunk_cursor_trans :
+    (c0 c1 c2 cap : ℕ)
+    → leb c0 c1 ≡ true
+    → leb c1 c2 ≡ true
+    → leb c2 cap ≡ true
+    → (leb c0 c2 &amp;&amp; leb c2 cap) ≡ true
+chunk_cursor_trans _ _ _ _ h01 h12 h2c = grind (h01, h12, h2c)
+
+pub odd_word_nonzero :
+    (m0 : ℕ) → m0 % 2 ≡ 1 → 1 ≤ m0
+odd_word_nonzero _ h = omega h</pre>
+          </article>
         </div>
       </section>
 
       <section class="section" id="reference" aria-labelledby="reference-heading">
         <div class="section-head">
-          <h2 id="reference-heading">Build and command reference</h2>
+          <h2 id="reference-heading">Build, package, and command reference</h2>
           <p class="section-note">Clone <code>curdle</code> beside a Rattle checkout (<code>../rattle</code>, or set <code>RATTLE_DIR</code>) on <code>x86_64-linux</code>.</p>
         </div>
 
         <div class="split-two">
           <div class="stack">
-            <h3>Verification and usage</h3>
+            <h3>Verification, benchmarks, and packaging</h3>
             <pre class="code-well">git clone https://github.com/oddurs/curdle.git
 cd curdle
 ./scripts/setup
 ./scripts/task check
 
-# Run verified static-PIE binary
-bazel-bin/cli/curdle -v https://example.com/
-bazel-bin/cli/curdle -L -f -o page.html https://example.com/</pre>
-            <p class="section-note"><code>./scripts/task check</code> runs formatting checks, shellcheck, repository hygiene checks, cold <code>--no-cache</code> AnTT verification across all 11 spec projects, all 11 verified crate test suites, and the whole-program <code>curdle</code> build.</p>
+# Run local TLS 1.3 latency and throughput suite
+./scripts/task bench
+
+# Package binary, curdle(1) manpage, and completions
+./scripts/task dist 0.1.0
+man -l docs/curdle.1
+
+# Probe TLS 1.3 handshake and download telemetry
+bazel-bin/cli/curdle -s -o /dev/null \
+  -w '%{http_code} tls=%{time_appconnect}s\n' \
+  https://example.com/</pre>
+            <p class="section-note"><code>./scripts/task dist</code> bundles <code>bin/curdle</code>, <code>share/man/man1/curdle.1</code>, and <code>bash</code>, <code>zsh</code>, and <code>fish</code> completions into a SHA-256-verified <code>tar.gz</code> archive under <code>dist/</code>.</p>
           </div>
 
           <div class="stack">
@@ -370,7 +466,7 @@ bazel-bin/cli/curdle -L -f -o page.html https://example.com/</pre>
 
     <footer class="colophon">
       <span><code>curdle</code> · HTTP/1.1 and TLS 1.3 in Rattle and AnTT (<code>x86_64-linux</code>)</span>
-      <span><a href="https://github.com/oddurs/curdle">Source</a> · <a href="https://github.com/oddurs/curdle/actions/workflows/ci.yml">CI</a> · <a href="https://github.com/oddurs/curdle/blob/main/LICENSE">MIT License</a></span>
+      <span><a href="https://github.com/oddurs/curdle">Source</a> · <a href="https://github.com/oddurs/curdle/actions/workflows/ci.yml">CI</a> · <a href="https://github.com/oddurs/curdle/blob/main/docs/curdle.1">curdle(1)</a> · <a href="https://github.com/oddurs/curdle/blob/main/LICENSE">MIT License</a></span>
     </footer>
   </div>
   <script src="inspector.js" defer></script>

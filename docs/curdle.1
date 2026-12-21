@@ -1,0 +1,302 @@
+.TH CURDLE 1 "December 2026" "curdle 0.1.0" "User Commands"
+.SH NAME
+curdle \- formally verified HTTP/1.1 and TLS 1.3 transfer client
+.SH SYNOPSIS
+.B curdle
+[\fIoptions\fR...]
+.I url
+.SH DESCRIPTION
+.B curdle
+transfers data from or to an HTTP/1.1 or HTTPS (TLS 1.3) server on
+.BR x86_64\-linux .
+All eleven protocol, URL, CLI, X.509, and cryptographic crates are written in
+Rattle and proved total and panic\-free (\fB#![total]\fR) in the AnTT proof
+kernel.
+The
+.B curdle
+executable proves panic freedom (\fB#![never_panics]\fR) and compiles to a
+static\-PIE ELF binary with zero C or Rust foreign\-function dependencies.
+.PP
+Response bodies stream directly to standard output or the selected output file
+in constant memory across
+.BR Content\-Length ,
+.BR Transfer\-Encoding:\ chunked ,
+and connection\-close framing.
+.SH OPTIONS
+.TP
+.BI \-X ", " \-\-request " method"
+Specify a custom HTTP request method token (for example,
+.BR GET ,
+.BR PUT ,
+or
+.BR DELETE ).
+Control bytes, whitespace, CR, and LF are rejected before opening a socket.
+.TP
+.BI \-H ", " \-\-header " line"
+Append an explicit HTTP request header formatted as
+.IR "Name: Value" .
+May be passed multiple times.
+When following cross\-origin redirects with
+.BR \-L ,
+explicit
+.B Authorization
+headers are stripped automatically when scheme, host, or port changes.
+.TP
+.BI \-d ", " \-\-data " data"
+Send
+.I data
+as the HTTP request body (aliases:
+.BR \-\-data\-raw ,
+.BR \-\-data\-binary ).
+Multiple
+.B \-d
+arguments are joined with
+.RB \(aq & \(aq.
+Defaults the request method to
+.B POST
+unless
+.B \-X
+or
+.B \-I
+is specified.
+.TP
+.BR \-i ", " \-\-include
+Write HTTP response status and headers to the output stream before the body.
+.TP
+.BR \-I ", " \-\-head
+Send an HTTP
+.B HEAD
+request and write response headers only.
+.TP
+.BR \-v ", " \-\-verbose
+Log connection authority, TLS 1.3 handshake completion, outbound request
+headers (\fB>\fR), and inbound response headers (\fB<\fR) to standard error.
+.TP
+.BR \-s ", " \-\-silent
+Suppress diagnostic error messages on standard error unless
+.B \-S
+is also passed.
+.TP
+.BR \-S ", " \-\-show\-error
+Write fatal error diagnostics to standard error even when
+.B \-s
+is active.
+.TP
+.BR \-f ", " \-\-fail
+Fail silently with exit status
+.B 22
+without writing the response body when the final HTTP status code is
+.BR 400
+or greater.
+.TP
+.BR \-L ", " \-\-location
+Follow HTTP
+.BR 301 ,
+.BR 302 ,
+.BR 303 ,
+.BR 307 ,
+and
+.B 308
+redirects using RFC 3986 relative reference resolution.
+.TP
+.BI \-\-max\-redirs " count"
+Maximum redirect hops to follow when
+.B \-L
+is active (default:
+.BR 50 ).
+Exceeding the limit exits with status
+.BR 47 .
+.TP
+.BI \-o ", " \-\-output " file"
+Stream response output to
+.I file
+instead of standard output.
+Pass
+.I /dev/null
+with
+.B \-w
+to measure transfer telemetry without saving body bytes.
+.TP
+.BR \-O ", " \-\-remote\-name
+Stream response output to a local file named after the verified URL path
+basename.
+Basenames that are empty,
+.RB \(aq . \(aq,
+.RB \(aq .. \(aq,
+or contain
+.RB \(aq / \(aq
+or NUL are rejected with exit status
+.BR 2 .
+.TP
+.BI \-u ", " \-\-user " user:password"
+Send RFC 7617 HTTP Basic authentication credentials.
+Stripped automatically across cross\-origin redirects.
+.TP
+.BI \-A ", " \-\-user\-agent " agent"
+Set the
+.B User\-Agent
+request header (default:
+.BR curdle/0.1.0 ).
+.TP
+.BI \-m ", " \-\-max\-time " seconds"
+Maximum total wall\-clock seconds allowed for the transfer.
+.TP
+.BI \-\-connect\-timeout " seconds"
+Maximum seconds allowed for TCP connection establishment.
+.TP
+.BR \-k ", " \-\-insecure
+Skip X.509 certificate chain, validity window, and SAN hostname verification
+for TLS 1.3 connections.
+.TP
+.BI \-\-cacert " file"
+Verify the server X.509 certificate chain against PEM trust anchors in
+.I file
+instead of probing system CA bundle paths.
+.TP
+.BI \-w ", " \-\-write\-out " format"
+Write formatted transfer telemetry to standard output after a successful
+transfer.
+Escape sequences
+.BR \en ,
+.BR \er ,
+.BR \et ,
+.BR \e\e ,
+and
+.B %%
+are expanded alongside the following variables:
+.RS
+.IP \(bu 2
+.BR %{http_code} ,
+.B %{response_code}
+\(em three\-digit final HTTP status code
+.IP \(bu 2
+.B %{num_redirects}
+\(em redirect hops followed
+.IP \(bu 2
+.B %{size_download}
+\(em total response body bytes streamed
+.IP \(bu 2
+.B %{size_header}
+\(em total response header bytes received
+.IP \(bu 2
+.B %{speed_download}
+\(em average download rate in bytes per second (\fIbytes.mmm\fR)
+.IP \(bu 2
+.B %{time_connect}
+\(em elapsed seconds from start to TCP connect (\fIs.uuuuuu\fR)
+.IP \(bu 2
+.B %{time_appconnect}
+\(em elapsed seconds from start to TLS 1.3 handshake completion
+.IP \(bu 2
+.B %{time_starttransfer}
+\(em elapsed seconds from start to first response byte
+.IP \(bu 2
+.B %{time_total}
+\(em total transfer duration in seconds
+.IP \(bu 2
+.B %{url_effective}
+\(em final resolved URL after redirects
+.IP \(bu 2
+.B %{scheme}
+\(em final URL scheme (\fBHTTP\fR or \fBHTTPS\fR)
+.RE
+.TP
+.BR \-h ", " \-\-help
+Write usage summary to standard output and exit
+.BR 0 .
+.TP
+.BR \-V ", " \-\-version
+Write version and cipher suite banner to standard output and exit
+.BR 0 .
+.SH PROTOCOL AND VERIFICATION
+.B curdle
+negotiates RFC 8446 TLS 1.3 using cipher suite
+.B TLS_CHACHA20_POLY1305_SHA256
+(\fB0x1303\fR), Curve25519 ephemeral key exchange (\fB0x001d\fR), ALPN
+.B http/1.1
+(\fB0x0010\fR), Server Name Indication for DNS hosts (omitted for IPv4 and IPv6
+literals per RFC 6066 section 3), post\-handshake
+.B KeyUpdate
+traffic secret rotation, and X.509 chain verification via a 64\-step
+cycle\-free backtracking depth\-first search over RSA\-2048/3072/4096 (PSS and
+PKCS#1 v1.5) and NIST P\-256 / P\-384 ECDSA signatures.
+.SH EXIT STATUS
+.TP
+.B 0
+Transfer completed.
+.TP
+.B 1
+Unsupported URL scheme (only \fBhttp\fR and \fBhttps\fR are supported).
+.TP
+.B 2
+Invalid CLI option, malformed request header, or missing \fB\-O\fR basename.
+.TP
+.B 3
+Malformed URL authority, port, or IPv6 literal.
+.TP
+.B 6
+DNS host resolution failed.
+.TP
+.B 7
+TCP connection failed.
+.TP
+.B 8
+Malformed HTTP/1.1 status line, conflicting framing headers, or invalid chunk.
+.TP
+.B 22
+HTTP status >= 400 when \fB\-f\fR / \fB\-\-fail\fR is active.
+.TP
+.B 23
+Local file or standard output write failed.
+.TP
+.B 28
+Connect timeout or \fB\-m\fR transfer deadline exceeded.
+.TP
+.B 35
+TLS 1.3 handshake, ALPN, record framing, or AEAD authentication failed.
+.TP
+.B 47
+Redirect count exceeded \fB\-\-max\-redirs\fR.
+.TP
+.B 56
+Socket receive error or premature EOF before body completion.
+.TP
+.B 60
+X.509 peer certificate chain, validity window, hostname, or signature failed.
+.TP
+.B 77
+CA certificate bundle could not be read or contained invalid PEM data.
+.SH FILES
+When
+.B \-\-cacert
+is omitted on HTTPS transfers,
+.B curdle
+probes the following system PEM bundles in order:
+.PP
+.nf
+/etc/ssl/certs/ca\-certificates.crt
+/etc/pki/tls/certs/ca\-bundle.crt
+/etc/ssl/ca\-bundle.pem
+/etc/ssl/cert.pem
+.fi
+.SH EXAMPLES
+Fetch an HTTPS document to standard output:
+.PP
+.nf
+curdle https://example.com/
+.fi
+.PP
+Measure TLS 1.3 handshake and download telemetry without saving the body:
+.PP
+.nf
+curdle \-s \-o /dev/null \e
+  \-w "%{http_code} tls=%{time_appconnect}s rate=%{speed_download}B/s\en" \e
+  https://example.com/
+.fi
+.PP
+Follow redirects with HTTP Basic credentials (stripped automatically if a
+redirect crosses origin boundaries):
+.PP
+.nf
+curdle \-L \-f \-u alice:secret https://example.com/private
+.fi
