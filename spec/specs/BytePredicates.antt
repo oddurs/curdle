@@ -1,0 +1,46 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- True when a byte value contains neither CR (13) nor LF (10).
+abbrev pub is_no_crlf_byte : ℕ → Bool
+is_no_crlf_byte b = cond (eqb b 13 || eqb b 10) false true
+
+-- True when every byte in a list is free of CR (13) and LF (10).
+abbrev pub no_crlf : List ℕ → Bool
+no_crlf [] = true
+no_crlf (b ∷ rest) = is_no_crlf_byte b && no_crlf rest
+
+-- True when every byte in a list is free of '/' (47) and NUL (0).
+abbrev pub is_safe_filename_byte : ℕ → Bool
+is_safe_filename_byte b = cond (eqb b 47 || eqb b 0) false true
+
+abbrev pub safe_filename_bytes : List ℕ → Bool
+safe_filename_bytes [] = true
+safe_filename_bytes (b ∷ rest) = is_safe_filename_byte b && safe_filename_bytes rest
+
+-- ASCII uppercase 'A'..'Z' (65..90) mapped to lowercase 'a'..'z' (97..122).
+abbrev pub ascii_lower_byte : ℕ → ℕ
+ascii_lower_byte b = cond (leb 65 b && leb b 90) (b + 32) b
+
+abbrev pub ascii_lower_list : List ℕ → List ℕ
+ascii_lower_list [] = []
+ascii_lower_list (b ∷ rest) = ascii_lower_byte b ∷ ascii_lower_list rest
+
+abbrev pub eq_ascii_ci : List ℕ → List ℕ → Bool
+eq_ascii_ci [] [] = true
+eq_ascii_ci [] (_ ∷ _) = false
+eq_ascii_ci (_ ∷ _) [] = false
+eq_ascii_ci (a ∷ xs) (b ∷ ys) = eqb (ascii_lower_byte a) (ascii_lower_byte b) && eq_ascii_ci xs ys
+
+-- Case-insensitive ASCII comparison is reflexive.
+pub eq_ascii_ci_refl : (xs : List ℕ) → eq_ascii_ci xs xs ≡ true
+eq_ascii_ci_refl [] = refl
+eq_ascii_ci_refl (x ∷ xs) = grind (eq_ascii_ci_refl xs)
+
+-- Concatenating two CRLF-free byte lists produces a CRLF-free byte list.
+pub no_crlf_append : (xs ys : List ℕ) → no_crlf xs ≡ true → no_crlf ys ≡ true → no_crlf (xs ++ ys) ≡ true
+no_crlf_append [] _ _ hy = hy
+no_crlf_append (x ∷ xs) ys hx hy = grind (no_crlf_append xs ys)

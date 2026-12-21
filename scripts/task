@@ -1,0 +1,297 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT"
+
+say() {
+  printf '%s\n' "$*"
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+ensure_rattle() {
+  if [ -e "$ROOT/.rattle/antt/lib" ]; then
+    return 0
+  fi
+  if [ -n "${RATTLE_DIR:-}" ] && [ -e "$RATTLE_DIR/antt/lib" ]; then
+    ln -sfn "$RATTLE_DIR" "$ROOT/.rattle"
+    return 0
+  fi
+  if [ -e "$ROOT/../rattle/antt/lib" ]; then
+    ln -sfn "$(CDPATH='' cd -- "$ROOT/../rattle" && pwd)" "$ROOT/.rattle"
+    return 0
+  fi
+  if [ -e "$ROOT/../rattle/rattle/antt/lib" ]; then
+    ln -sfn "$(CDPATH='' cd -- "$ROOT/../rattle/rattle" && pwd)" "$ROOT/.rattle"
+    return 0
+  fi
+  if command -v git >/dev/null 2>&1 && git rev-parse --git-common-dir >/dev/null 2>&1; then
+    common=$(git rev-parse --git-common-dir)
+    case "$common" in
+      /*) ;;
+      *) common="$ROOT/$common" ;;
+    esac
+    primary=$(CDPATH='' cd -- "$common/.." && pwd)
+    if [ -e "$primary/.rattle/antt/lib" ]; then
+      ln -sfn "$(CDPATH='' cd -- "$primary/.rattle" && pwd)" "$ROOT/.rattle"
+      return 0
+    fi
+    if [ -e "$primary/../rattle/antt/lib" ]; then
+      ln -sfn "$(CDPATH='' cd -- "$primary/../rattle" && pwd)" "$ROOT/.rattle"
+      return 0
+    fi
+    if [ -e "$primary/../rattle/rattle/antt/lib" ]; then
+      ln -sfn "$(CDPATH='' cd -- "$primary/../rattle/rattle" && pwd)" "$ROOT/.rattle"
+      return 0
+    fi
+  fi
+  die "cannot locate Rattle checkout; set RATTLE_DIR or symlink .rattle at repo root"
+}
+
+find_antt() {
+  if [ -n "${ANTT:-}" ] && [ -x "$ANTT" ]; then
+    printf '%s\n' "$ANTT"
+    return 0
+  fi
+  sys_antt=""
+  if command -v antt >/dev/null 2>&1; then
+    sys_antt=$(command -v antt)
+  fi
+  for cand in \
+    "$ROOT/.rattle/rattle/build/cargo/release/antt" \
+    "$ROOT/.rattle/antt/target/release/antt" \
+    "$sys_antt"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  die "antt binary not found; set ANTT or build antt in .rattle"
+}
+
+source_files() {
+  find spec encoding url args http sha2 chacha_poly x25519 bigint x509 tls13 cli tests scripts .githooks .github docs \
+    -maxdepth 4 -type f \
+    \( -name '*.antt' -o -name '*.rt' -o -name '*.py' -o -name '*.sh' \
+       -o -name '*.md' -o -name '*.yml' -o -name '*.json' -o -name '*.bazel' \
+       -o -name 'commit-msg' -o -name 'pre-commit' -o -name 'pre-push' \
+       -o -name 'task' -o -name 'agent' -o -name 'setup' \) \
+    2>/dev/null | sort
+  for top in README.md AGENTS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md \
+             LICENSE MODULE.bazel .gitignore .gitattributes .editorconfig .bazelrc .bazelignore .bazelversion; do
+    [ -f "$top" ] && printf '%s\n' "$top"
+  done
+}
+
+cmd_fmt() {
+  say "==> fmt"
+  source_files | python3 -c '
+import sys, pathlib
+for raw in sys.stdin:
+    p = pathlib.Path(raw.strip())
+    if not p.is_file():
+        continue
+    data = p.read_bytes()
+    text = data.decode("utf-8")
+    lines = [line.rstrip(" \t\r") for line in text.replace("\r\n", "\n").split("\n")]
+    while lines and lines[-1] == "":
+        lines.pop()
+    fixed = ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
+    if fixed != data:
+        p.write_bytes(fixed)
+        print(f"formatted {p}")
+'
+}
+
+cmd_fmt_check() {
+  say "==> fmt:check"
+  source_files | python3 -c '
+import sys, pathlib
+errors = []
+no_tabs_ext = {".antt", ".rt", ".yml", ".json", ".bazel"}
+for raw in sys.stdin:
+    p = pathlib.Path(raw.strip())
+    if not p.is_file():
+        continue
+    data = p.read_bytes()
+    if b"\r" in data:
+        errors.append(f"{p}: contains CR/CRLF line endings")
+    if data and not data.endswith(b"\n"):
+        errors.append(f"{p}: missing trailing newline")
+    text = data.decode("utf-8")
+    for idx, line in enumerate(text.splitlines(), 1):
+        if line.endswith(" ") or line.endswith("\t"):
+            errors.append(f"{p}:{idx}: trailing whitespace")
+        if p.suffix in no_tabs_ext and "\t" in line:
+            errors.append(f"{p}:{idx}: tab character not allowed")
+if errors:
+    for e in errors:
+        print(e, file=sys.stderr)
+    sys.exit(1)
+'
+}
+
+cmd_lint_fast() {
+  say "==> lint (shell, hygiene)"
+  for s in scripts/task scripts/agent scripts/setup scripts/test-agent.sh \
+           .githooks/commit-msg .githooks/pre-commit .githooks/pre-push; do
+    [ -f "$s" ] && sh -n "$s"
+  done
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -s sh scripts/task scripts/agent scripts/setup scripts/test-agent.sh \
+      .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
+  fi
+  if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    bad_paths=""
+    if git ls-files | grep -qiE '(^|/)(claude|cursor|copilot|gemini)'; then
+      bad_paths=$(git ls-files | grep -iE '(^|/)(claude|cursor|copilot|gemini)')
+    fi
+    if [ -n "$bad_paths" ]; then
+      printf '%s\n' "$bad_paths" >&2
+      die "tool-named paths must not be tracked in git"
+    fi
+  fi
+  source_files | python3 -c '
+import re, sys, pathlib
+skip = {
+    ".githooks/commit-msg",
+    "scripts/task",
+    "scripts/agent",
+    "scripts/test-agent.sh",
+    ".github/workflows/ci.yml",
+}
+pat = re.compile(
+    r"(co-authored-by:.*(claude|anthropic|copilot|cursor|gemini|openai|chatgpt)"
+    r"|generated (with|by).*(claude|anthropic|copilot|ai\b|assistant)"
+    r"|\bclaude\b|\banthropic\b|\bas an ai\b|\U0001f916)",
+    re.IGNORECASE,
+)
+bad = []
+for raw in sys.stdin:
+    rel = raw.strip()
+    if not rel or rel in skip:
+        continue
+    p = pathlib.Path(rel)
+    if not p.is_file():
+        continue
+    for idx, line in enumerate(p.read_text("utf-8").splitlines(), 1):
+        if pat.search(line):
+            bad.append(f"{rel}:{idx}: disallowed attribution reference")
+if bad:
+    for b in bad:
+        print(b, file=sys.stderr)
+    sys.exit(1)
+'
+}
+
+run_antt_checks() {
+  ensure_rattle
+  antt_bin=$(find_antt)
+  cache_dir="${ANTT_CACHE_DIR:-${TMPDIR:-/tmp}/curdle-antt-cache}"
+  mkdir -p "$cache_dir"
+  for proj_file in */antt-project.json; do
+    [ -f "$proj_file" ] || continue
+    proj="$(dirname -- "$proj_file")/specs"
+    [ -d "$proj" ] || continue
+    if ! out=$(ANTT_CACHE_DIR="$cache_dir" "$antt_bin" check --no-cache "$proj" 2>&1); then
+      printf '%s\n' "$out" >&2
+      die "antt check failed for $proj"
+    fi
+    printf '%s\n' "$out"
+    if printf '%s\n' "$out" | grep -qiE '(warning:|with holes|rejected)'; then
+      if printf '%s\n' "$out" | grep -qE '0 rejected, 0 with holes' && ! printf '%s\n' "$out" | grep -qi 'warning:'; then
+        :
+      else
+        die "antt check reported warnings, holes, or rejections in $proj"
+      fi
+    fi
+  done
+}
+
+cmd_lint() {
+  say "==> lint"
+  cmd_lint_fast
+  run_antt_checks
+}
+
+bazel_cache_writable() {
+  [ -n "${HOME:-}" ] || return 0
+  user_name=$(id -un 2>/dev/null || printf 'user')
+  install_dir="${HOME}/.cache/bazel/_bazel_${user_name}/install"
+  [ -d "$install_dir" ] || return 0
+  probe="${install_dir}/.curdle_write_probe.$$"
+  if ( : > "$probe" ) 2>/dev/null; then
+    rm -f "$probe"
+    return 0
+  fi
+  return 1
+}
+
+run_bazel() {
+  subcmd=$1
+  shift
+  if ! bazel_cache_writable; then
+    user_name=$(id -un 2>/dev/null || printf 'user')
+    repo_cache="${HOME}/.cache/bazel/_bazel_${user_name}/cache/repos/v1"
+    disk_cache="${TMPDIR:-/tmp}/curdle-bazel-disk-cache"
+    mkdir -p "$disk_cache"
+    if [ -d "$repo_cache" ]; then
+      bazel --output_user_root="${TMPDIR:-/tmp}/curdle-bazel" --batch "$subcmd" \
+        --repository_cache="$repo_cache" --disk_cache="$disk_cache" "$@"
+    else
+      bazel --output_user_root="${TMPDIR:-/tmp}/curdle-bazel" --batch "$subcmd" \
+        --disk_cache="$disk_cache" "$@"
+    fi
+  else
+    bazel "$subcmd" "$@"
+  fi
+}
+
+cmd_test() {
+  say "==> test"
+  ensure_rattle
+  say "  -> scripts/test-agent.sh"
+  sh "$ROOT/scripts/test-agent.sh"
+
+  if [ -x "$ROOT/.rattle/rattle/build/rattle" ] && command -v bazel >/dev/null 2>&1; then
+    if grep -Rqs 'rattle_test(' -- */BUILD.bazel 2>/dev/null; then
+      say "  -> bazel test (Rattle crates)"
+      run_bazel test //...
+    fi
+  fi
+}
+
+cmd_build() {
+  say "==> build"
+  ensure_rattle
+  if [ -x "$ROOT/.rattle/rattle/build/rattle" ] && command -v bazel >/dev/null 2>&1; then
+    say "  -> bazel build (Rattle crates)"
+    run_bazel build //...
+  fi
+}
+
+cmd_check() {
+  cmd_fmt_check
+  cmd_lint
+  cmd_test
+  cmd_build
+  say "OK: all checks passed"
+}
+
+case "${1:-}" in
+  fmt)       cmd_fmt ;;
+  fmt:check) cmd_fmt_check ;;
+  lint)      cmd_lint ;;
+  lint:fast) cmd_lint_fast ;;
+  test)      cmd_test ;;
+  build)     cmd_build ;;
+  check)     cmd_check ;;
+  *)
+    printf 'usage: %s {fmt|fmt:check|lint|test|build|check}\n' "$0" >&2
+    exit 2
+    ;;
+esac

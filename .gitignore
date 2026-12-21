@@ -1,0 +1,13 @@
+bazel-*
+MODULE.bazel.lock
+/target/
+/build/
+.antt-cache/
+.rattle
+.worktrees/
+*.o
+*.bin
+.DS_Store
+Thumbs.db
+*~
+*.swp
