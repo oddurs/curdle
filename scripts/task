@@ -74,10 +74,11 @@ find_antt() {
 }
 
 source_files() {
-  find spec encoding url args http sha2 chacha_poly x25519 bigint x509 tls13 cli tests scripts .githooks .github docs \
+  find spec encoding url args http sha2 chacha_poly x25519 bigint x509 tls13 cli tests scripts .githooks .github docs site \
     -maxdepth 4 -type f \
     \( -name '*.antt' -o -name '*.rt' -o -name '*.py' -o -name '*.sh' \
        -o -name '*.md' -o -name '*.yml' -o -name '*.json' -o -name '*.bazel' \
+       -o -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' \
        -o -name 'commit-msg' -o -name 'pre-commit' -o -name 'pre-push' \
        -o -name 'task' -o -name 'agent' -o -name 'setup' \) \
     2>/dev/null | sort
@@ -144,6 +145,12 @@ cmd_lint_fast() {
   if command -v shellcheck >/dev/null 2>&1; then
     shellcheck -s sh scripts/task scripts/agent scripts/setup scripts/test-agent.sh \
       .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
+  fi
+  if [ -f site/logo.svg ]; then
+    python3 -c 'import xml.etree.ElementTree as ET; ET.parse("site/logo.svg")'
+  fi
+  if [ -f site/inspector.js ] && command -v node >/dev/null 2>&1; then
+    node --check site/inspector.js
   fi
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     bad_paths=""
