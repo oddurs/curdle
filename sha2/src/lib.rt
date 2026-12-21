@@ -672,6 +672,22 @@ pub fn ct_eq_48(a: &[u8; 48], b: &[u8; 48]) -> bool
     diff == 0
 }
 
+/// Constant-time SPKI SHA-256 pin-set verifier (`--pinnedpubkey sha256//<b64>[;sha256//<b64>...]`).
+pub fn matches_spki_pin_digest(digest: &[u8; 32], pins: &[[u8; 32]]) -> bool
+    ensures { length pins.now ≡ 0 → result ≡ false }
+{
+    let n = pins.len();
+    let mut matched: u8 = 0;
+    let mut i: usize = 0;
+    'pins: while i < n {
+        if ct_eq_32(digest, &pins[i]) {
+            matched = 1;
+        }
+        i += 1;
+    }
+    matched != 0
+}
+
 #[test]
 #[partial]
 fn test_sha2_hmac_hkdf_and_tls13_vectors() {
@@ -793,4 +809,7 @@ fn test_sha2_hmac_hkdf_and_tls13_vectors() {
         0xeb, 0xea, 0xc3, 0x57, 0x6c, 0x36, 0x11, 0xba,
     ];
     assert!(ct_eq_32(&derived, &expected_derived));
+    assert!(!matches_spki_pin_digest(&e256, &[]));
+    assert!(matches_spki_pin_digest(&abc256, &[e256, abc256]));
+    assert!(!matches_spki_pin_digest(&mb256, &[e256, abc256]));
 }

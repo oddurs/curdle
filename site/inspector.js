@@ -3,6 +3,7 @@
 (function () {
   var PRESETS = {
     https: 'curdle --cacert /etc/ssl/certs/ca-certificates.crt https://example.com/index.html',
+    pinned: "curdle --pinnedpubkey 'sha256//YhKJKSzoTt2b5FP18fvpHo7fJYqQCjAa3HWY3tvRMwE=' --json '{\"event\":\"deploy\"}' https://api.example.com/v1/hooks",
     telemetry: "curdle -s -o /dev/null -w '%{scheme} %{http_code} tls=%{time_appconnect}s total=%{time_total}s rate=%{speed_download}B/s\\n' https://example.com/",
     redirect: 'curdle -L -u alice:s3cret -d \'{"op":"sync"}\' -H "Content-Type: application/json" https://auth.example.com/session',
     ipv6: 'curdle -v -I -f https://[2001:db8::1]:8443/healthz',
@@ -122,6 +123,108 @@
     return n;
   }
 
+  function isUnreservedByte(b) {
+    return (
+      (b >= 0x41 && b <= 0x5a) ||
+      (b >= 0x61 && b <= 0x7a) ||
+      (b >= 0x30 && b <= 0x39) ||
+      b === 0x2d ||
+      b === 0x2e ||
+      b === 0x5f ||
+      b === 0x7e
+    );
+  }
+
+  function percentEncodeUtf8(str) {
+    var bytes = new TextEncoder().encode(str);
+    var hex = "0123456789ABCDEF";
+    var out = "";
+    for (var i = 0; i < bytes.length; i += 1) {
+      var b = bytes[i];
+      if (isUnreservedByte(b)) {
+        out += String.fromCharCode(b);
+      } else {
+        out += "%" + hex[(b >> 4) & 0x0f] + hex[b & 0x0f];
+      }
+    }
+    return out;
+  }
+
+  function urlencodeFormArg(arg) {
+    if (arg.length > 0 && arg[0] === "=") {
+      return percentEncodeUtf8(arg.slice(1));
+    }
+    var eq = arg.indexOf("=");
+    if (eq !== -1) {
+      return percentEncodeUtf8(arg.slice(0, eq)) + "=" + percentEncodeUtf8(arg.slice(eq + 1));
+    }
+    return percentEncodeUtf8(arg);
+  }
+
+  function b64Val(ch) {
+    var c = ch.charCodeAt(0);
+    if (c >= 0x41 && c <= 0x5a) { return c - 0x41; }
+    if (c >= 0x61 && c <= 0x7a) { return c - 0x61 + 26; }
+    if (c >= 0x30 && c <= 0x39) { return c - 0x30 + 52; }
+    if (c === 0x2b) { return 62; }
+    if (c === 0x2f) { return 63; }
+    return -1;
+  }
+
+  function isValidBase64Len32(raw) {
+    var clean = raw.replace(/[ \t\r\n]+/g, "");
+    if (clean.length === 0 || clean.length % 4 !== 0) {
+      return false;
+    }
+    var outLen = 0;
+    for (var j = 0; j < clean.length; j += 4) {
+      var isLast = j + 4 === clean.length;
+      var v0 = b64Val(clean[j]);
+      var v1 = b64Val(clean[j + 1]);
+      if (v0 < 0 || v1 < 0) { return false; }
+      if (clean[j + 2] === "=") {
+        if (!isLast || clean[j + 3] !== "=" || v1 % 16 !== 0) { return false; }
+        outLen += 1;
+      } else if (clean[j + 3] === "=") {
+        if (!isLast) { return false; }
+        var v2p = b64Val(clean[j + 2]);
+        if (v2p < 0 || v2p % 4 !== 0) { return false; }
+        outLen += 2;
+      } else {
+        if (b64Val(clean[j + 2]) < 0 || b64Val(clean[j + 3]) < 0) { return false; }
+        outLen += 3;
+      }
+    }
+    return outLen === 32;
+  }
+
+  function parsePinnedPubkeys(spec) {
+    if (!spec || spec.length === 0) {
+      return null;
+    }
+    var parts = spec.split(";");
+    for (var i = 0; i < parts.length; i += 1) {
+      var entry = parts[i];
+      if (entry.length <= 8 || entry.slice(0, 8).toLowerCase() !== "sha256//") {
+        return null;
+      }
+      if (!isValidBase64Len32(entry.slice(8))) {
+        return null;
+      }
+    }
+    return parts.length;
+  }
+
+  function hasHeaderNamed(headers, targetLower) {
+    for (var i = 0; i < headers.length; i += 1) {
+      var colon = headers[i].indexOf(":");
+      if (colon > 0 && headers[i].slice(0, colon).toLowerCase() === targetLower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function parseArgs(tokens) {
     var args = tokens.slice();
     if (args.length > 0 && (args[0] === "curdle" || args[0] === "./curdle" || args[0].slice(-7) === "/curdle")) {
@@ -152,10 +255,14 @@
       connectTimeoutSecs: null,
       insecure: false,
       cacert: null,
-      writeOut: null
+      writeOut: null,
+      dumpHeader: null,
+      pinnedPubkeysCount: 0,
+      usedUrlencode: false
     };
 
     var rawExplicitMethod = null;
+    var jsonMode = false;
     var positionalOnly = false;
     var i = 0;
 
@@ -164,6 +271,14 @@
         opts.body = val;
       } else {
         opts.body = opts.body + "&" + val;
+      }
+    }
+
+    function appendRawBody(val) {
+      if (opts.body === null) {
+        opts.body = val;
+      } else {
+        opts.body = opts.body + val;
       }
     }
 
@@ -243,13 +358,19 @@
           optName === "--data" ||
           optName === "--data-raw" ||
           optName === "--data-binary" ||
+          optName === "--data-urlencode" ||
+          optName === "--json" ||
           optName === "--max-redirs" ||
           optName === "--output" ||
+          optName === "--dump-header" ||
+          optName === "--referer" ||
+          optName === "--range" ||
           optName === "--user" ||
           optName === "--user-agent" ||
           optName === "--max-time" ||
           optName === "--connect-timeout" ||
           optName === "--cacert" ||
+          optName === "--pinnedpubkey" ||
           optName === "--write-out"
         ) {
           var lval = inlineVal;
@@ -269,6 +390,12 @@
             opts.headers.push(lval);
           } else if (optName === "--data" || optName === "--data-raw" || optName === "--data-binary") {
             appendBody(lval);
+          } else if (optName === "--data-urlencode") {
+            appendBody(urlencodeFormArg(lval));
+            opts.usedUrlencode = true;
+          } else if (optName === "--json") {
+            appendRawBody(lval);
+            jsonMode = true;
           } else if (optName === "--max-redirs") {
             var mr = parseUint(lval);
             if (mr === null || mr > 4294967295) {
@@ -278,6 +405,12 @@
           } else if (optName === "--output") {
             opts.outputType = "file";
             opts.outputFile = lval;
+          } else if (optName === "--dump-header") {
+            opts.dumpHeader = lval;
+          } else if (optName === "--referer") {
+            opts.headers.push("Referer: " + lval);
+          } else if (optName === "--range") {
+            opts.headers.push("Range: bytes=" + lval);
           } else if (optName === "--user") {
             opts.userAuth = lval;
           } else if (optName === "--user-agent") {
@@ -294,6 +427,12 @@
               return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
             }
             opts.connectTimeoutSecs = ct;
+          } else if (optName === "--pinnedpubkey") {
+            var pcount = parsePinnedPubkeys(lval);
+            if (pcount === null) {
+              return { ok: false, code: 2, msg: "invalid --pinnedpubkey (expected sha256//<base64>)", crate: "curdle_args", rule: "parse_pinned_pubkeys (ArgError::InvalidPinnedPubKey)" };
+            }
+            opts.pinnedPubkeysCount = pcount;
           } else if (optName === "--write-out") {
             opts.writeOut = lval;
           } else {
@@ -338,6 +477,9 @@
             ch === "H" ||
             ch === "d" ||
             ch === "o" ||
+            ch === "D" ||
+            ch === "e" ||
+            ch === "r" ||
             ch === "u" ||
             ch === "A" ||
             ch === "m" ||
@@ -366,6 +508,12 @@
             } else if (ch === "o") {
               opts.outputType = "file";
               opts.outputFile = sval;
+            } else if (ch === "D") {
+              opts.dumpHeader = sval;
+            } else if (ch === "e") {
+              opts.headers.push("Referer: " + sval);
+            } else if (ch === "r") {
+              opts.headers.push("Range: bytes=" + sval);
             } else if (ch === "u") {
               opts.userAuth = sval;
             } else if (ch === "A") {
@@ -397,6 +545,15 @@
     }
     if (opts.url === null) {
       return { ok: false, code: 2, msg: "no URL specified (try --help)", crate: "curdle_args", rule: "ArgError::MissingUrl" };
+    }
+
+    if (jsonMode) {
+      if (!hasHeaderNamed(opts.headers, "content-type")) {
+        opts.headers.push("Content-Type: application/json");
+      }
+      if (!hasHeaderNamed(opts.headers, "accept")) {
+        opts.headers.push("Accept: application/json");
+      }
     }
 
     if (rawExplicitMethod !== null) {
@@ -690,6 +847,7 @@
     var hasAccept = false;
     var hasAuth = false;
     var hasConn = false;
+    var hasCt = false;
     var hasCl = false;
 
     for (var i = 0; i < opts.headers.length; i += 1) {
@@ -703,6 +861,7 @@
       if (lower === "accept") { hasAccept = true; }
       if (lower === "authorization") { hasAuth = true; }
       if (lower === "connection") { hasConn = true; }
+      if (lower === "content-type") { hasCt = true; }
       if (lower === "content-length") { hasCl = true; }
       parsedHeaders.push(h);
     }
@@ -727,13 +886,18 @@
       lines.push("Connection: close\\r\\n");
     }
 
-    for (var j = 0; j < parsedHeaders.length; j += 1) {
-      lines.push(parsedHeaders[j].name + ": " + parsedHeaders[j].value + "\\r\\n");
+    var bodyBytes = opts.body !== null ? new TextEncoder().encode(opts.body).length : 0;
+    if (opts.body !== null) {
+      if (!hasCt) {
+        lines.push("Content-Type: application/x-www-form-urlencoded\\r\\n");
+      }
+      if (!hasCl) {
+        lines.push("Content-Length: " + String(bodyBytes) + "\\r\\n");
+      }
     }
 
-    var bodyBytes = opts.body !== null ? new TextEncoder().encode(opts.body).length : 0;
-    if (opts.body !== null && !hasCl) {
-      lines.push("Content-Length: " + String(bodyBytes) + "\\r\\n");
+    for (var j = 0; j < parsedHeaders.length; j += 1) {
+      lines.push(parsedHeaders[j].name + ": " + parsedHeaders[j].value + "\\r\\n");
     }
     lines.push("\\r\\n");
 
@@ -806,7 +970,7 @@
       return {
         state: "immediate",
         kind: "Usage reference (--help)",
-        output: "Usage: curdle [options...] <url>\nFlags: -X, -H, -d, -i, -I, -v, -s, -S, -f, -L, --max-redirs, -o, -O, -u, -A, -m, --connect-timeout, -k, --cacert, -w, -h, -V"
+        output: "Usage: curdle [options...] <url>\nFlags: -X, -H, -d, --data-urlencode, --json, -i, -I, -D, -e, -r, -v, -s, -S, -f, -L, --max-redirs, -o, -O, -u, -A, -m, --connect-timeout, -k, --cacert, --pinnedpubkey, -w, -h, -V"
       };
     }
 
@@ -948,9 +1112,15 @@
       statusState.textContent = isHttps
         ? "Valid HTTPS transfer plan (TLS 1.3 + HTTP/1.1)"
         : "Valid HTTP/1.1 transfer plan (cleartext TCP)";
-      statusExit.textContent = o.failOnError
-        ? "Exit 0 on HTTP < 400; exit 22 on HTTP >= 400 (-f)"
-        : "Exit 0 on complete HTTP response";
+      if (isHttps && o.pinnedPubkeysCount > 0) {
+        statusExit.textContent = o.failOnError
+          ? "Exit 0 on match & HTTP < 400; exit 90 on SPKI mismatch; exit 22 on HTTP >= 400"
+          : "Exit 0 on SPKI match; exit 90 before Client Finished on SPKI mismatch";
+      } else {
+        statusExit.textContent = o.failOnError
+          ? "Exit 0 on HTTP < 400; exit 22 on HTTP >= 400 (-f)"
+          : "Exit 0 on complete HTTP response";
+      }
       leftCaption.textContent = "Serialized HTTP/1.1 request wire bytes";
       wireWell.setAttribute("data-error", "false");
       wireWell.textContent = res.req.wire;
@@ -1016,10 +1186,20 @@
         { label: "Socket flight", value: isHttps ? "TCP_NODELAY; coalesced TLS 1.3 Finished + HTTP/1.1 write" : "TCP_NODELAY; constant-memory O(1) streaming body writer", mono: false },
         { label: "TLS 1.3 suite", value: isHttps ? "TLS_CHACHA20_POLY1305_SHA256 (0x1303), X25519 (0x001d)" : "none", mono: isHttps },
         { label: "ALPN & SNI", value: isHttps ? "http/1.1 (0x0010) · SNI: " + sniMode : "none", mono: false },
-        { label: "X.509 trust", value: trustMode, mono: false },
-        { label: "Redirect policy", value: redirPolicy, mono: false },
-        { label: "Output target", value: outDest, mono: o.outputType !== "stdout" }
+        { label: "X.509 trust", value: trustMode, mono: false }
       ];
+      if (isHttps && o.pinnedPubkeysCount > 0) {
+        specRows.push({
+          label: "SPKI pin",
+          value: String(o.pinnedPubkeysCount) + " SHA-256 SPKI pin(s) checked in constant time before Client Finished",
+          mono: false
+        });
+      }
+      specRows.push({ label: "Redirect policy", value: redirPolicy, mono: false });
+      specRows.push({ label: "Output target", value: outDest, mono: o.outputType !== "stdout" });
+      if (o.dumpHeader !== null) {
+        specRows.push({ label: "Dump headers (-D)", value: o.dumpHeader === "-" ? "stdout (-)" : o.dumpHeader, mono: true });
+      }
       if (o.writeOut !== null) {
         specRows.push({ label: "Telemetry (-w)", value: o.writeOut, mono: true });
       }
@@ -1032,12 +1212,19 @@
       ];
       if (isHttps) {
         theorems.push({ name: "tls13_record_nonce_injective_96", detail: "proves 12-byte RFC 8446 §5.3 wire nonces never collide across 2^64 records" });
+        theorems.push({ name: "hkdf_label_injective", detail: "proves RFC 8446 §7.1 HkdfLabel domain separation across all (len, label, context) triples" });
         theorems.push({ name: "fe_mul_congruent", detail: "proves GF(2^255-19) Curve25519 5-limb ring multiplication homomorphism" });
         theorems.push({ name: "poly1305_step_congruent", detail: "proves GF(2^130-5) Poly1305 3-limb Horner evaluation congruence" });
         theorems.push({ name: "aead_authenticated_roundtrip", detail: "proves verify-before-decrypt AEAD byte recovery and forgery no-op safety" });
+        if (o.pinnedPubkeysCount > 0) {
+          theorems.push({ name: "spki_pin_singleton_iff", detail: "proves constant-time leaf DER SPKI SHA-256 pin matching before Client Finished" });
+        }
         if (!o.insecure) {
           theorems.push({ name: "mont_inv64_spec_correct", detail: "proves 6-step 2-adic Hensel inverse and exact 64-bit CIOS Montgomery shift" });
         }
+      }
+      if (o.usedUrlencode) {
+        theorems.push({ name: "percent_roundtrip", detail: "proves RFC 3986 percent-encoding round-trip recovery and CRLF-free output" });
       }
       if (res.req.hasAuth || o.followRedirects) {
         theorems.push({ name: "auth_chain_cross_hop_strips", detail: "proves RFC 6454 origin equivalence and blocks A -> B -> A credential leaks" });

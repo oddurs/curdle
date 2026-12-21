@@ -3,9 +3,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.curdle_encoding.crate.given use
-    base64_decode_ignore_ws-given, base64_encode-given, eq_ignore_ascii_case-given,
-    format_u64_decimal-given, parse_u16_decimal-given, parse_u32_decimal-given,
-    parse_u64_decimal-given, parse_u64_hex-given, trim_ascii-given
+    append_percent_encoded-given, base64_decode_ignore_ws-given, base64_encode-given,
+    eq_ignore_ascii_case-given, find_eq_byte-given, format_u64_decimal-given, parse_u16_decimal-given,
+    parse_u32_decimal-given, parse_u64_decimal-given, parse_u64_hex-given, percent_decode-given,
+    trim_ascii-given
 from Rattle.curdle_spec.specs.BytePredicates use eq_ascii_ci, no_crlf
 from native.List use drop, length
 from std.Bool use true
@@ -104,4 +105,31 @@ base64_decode_ignore_ws = record {
       (now.n ≡ length now.clean)
       × (now.j ≤ now.n);
   blocks-measure = λ now. now.n - now.j;
+}
+
+abbrev pub append_percent_encoded {𝓁} : append_percent_encoded-given {𝓁, _}
+append_percent_encoded = record {
+  pct_enc = λ now.
+      (now.n ≡ length now.raw.now)
+      × (now.i ≤ now.n)
+      × (length now.args.out.old + now.i ≤ length now.out.old)
+      × (no_crlf now.out.old ≡ true);
+  pct_enc-measure = λ now. now.n - now.i;
+}
+
+abbrev pub percent_decode {𝓁} : percent_decode-given {𝓁, _}
+percent_decode = record {
+  pct_dec = λ now.
+      (now.n ≡ length now.encoded.now)
+      × (now.i ≤ now.n)
+      × (length now.out ≤ now.i);
+  pct_dec-measure = λ now. now.n - now.i;
+}
+
+abbrev pub find_eq_byte {𝓁} : find_eq_byte-given {𝓁, _}
+find_eq_byte = record {
+  find_eq = λ now.
+      (now.n ≡ length now.bytes.now)
+      × (now.i ≤ now.n);
+  find_eq-measure = λ now. now.n - now.i;
 }

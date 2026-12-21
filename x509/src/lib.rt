@@ -4,10 +4,7 @@
 //! Formally verified ASN.1 DER reader, PEM CA bundle parser, X.509 v3 certificate parser,
 //! RFC 6125 hostname/IP SubjectAltName matcher, validity window checker, and chain verifier.
 
-use curdle_bigint::{
-    HashAlg, trim_leading_zeros, verify_ecdsa_p256_der, verify_ecdsa_p384_der,
-    verify_rsa_pkcs1_v15, verify_rsa_pss,
-};
+use curdle_bigint::{HashAlg, trim_leading_zeros, verify_ecdsa_p256_der, verify_ecdsa_p384_der, verify_rsa_pkcs1_v15, verify_rsa_pss};
 use curdle_encoding::{base64_decode_ignore_ws, eq_ignore_ascii_case};
 
 const OID_RSA_ENCRYPTION: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
@@ -56,7 +53,7 @@ pub struct TlvSpan { pub tag: u8, pub val_start: usize, pub val_end: usize, pub 
 pub struct ParsedCert {
     pub version: u8, pub tbs_raw: Vec<u8>, pub issuer_raw: Vec<u8>, pub subject_raw: Vec<u8>,
     pub subject_cn: Option<Vec<u8>>, pub not_before: u64, pub not_after: u64,
-    pub public_key: PublicKey, pub sig_alg: SigAlg, pub signature: Vec<u8>,
+    pub public_key: PublicKey, pub spki_raw: Vec<u8>, pub sig_alg: SigAlg, pub signature: Vec<u8>,
     pub is_ca: bool, pub path_len_constraint: Option<u32>, pub has_key_usage: bool,
     pub ku_digital_signature: bool, pub ku_key_cert_sign: bool, pub eku_server_auth_ok: bool,
     pub dns_sans: Vec<Vec<u8>>, pub ip_sans: Vec<Vec<u8>>,
@@ -529,6 +526,7 @@ pub fn parse_certificate(der: &[u8]) -> Result<ParsedCert, X509Error> {
 
     let Some(spki_sp) = read_tlv(tbs, sub_sp.next_pos) else { return Err(X509Error::InvalidDer) };
     if spki_sp.tag != 0x30 { return Err(X509Error::InvalidDer); }
+    let spki_raw = copy_slice(&tbs[sub_sp.next_pos..spki_sp.next_pos]);
     let public_key = parse_spki(&tbs[spki_sp.val_start..spki_sp.val_end])?;
 
     let mut exts = CertExts {
@@ -555,11 +553,11 @@ pub fn parse_certificate(der: &[u8]) -> Result<ParsedCert, X509Error> {
     if tail_pos != tbs.len() { return Err(X509Error::InvalidDer); }
 
     Ok(ParsedCert {
-        version, tbs_raw, issuer_raw, subject_raw, subject_cn, not_before, not_after, public_key,
-        sig_alg: outer_alg, signature, is_ca: exts.is_ca, path_len_constraint: exts.path_len_constraint,
-        has_key_usage: exts.has_key_usage, ku_digital_signature: exts.ku_digital_signature,
-        ku_key_cert_sign: exts.ku_key_cert_sign, eku_server_auth_ok: exts.eku_server_auth_ok,
-        dns_sans: exts.dns_sans, ip_sans: exts.ip_sans,
+        version, tbs_raw, issuer_raw, subject_raw, subject_cn, not_before, not_after,
+        public_key, spki_raw, sig_alg: outer_alg, signature, is_ca: exts.is_ca,
+        path_len_constraint: exts.path_len_constraint, has_key_usage: exts.has_key_usage,
+        ku_digital_signature: exts.ku_digital_signature, ku_key_cert_sign: exts.ku_key_cert_sign,
+        eku_server_auth_ok: exts.eku_server_auth_ok, dns_sans: exts.dns_sans, ip_sans: exts.ip_sans,
     })
 }
 
@@ -887,28 +885,25 @@ fn expand_signing_intermediates(
 }
 
 /// Verify a TLS server's DER certificate chain (`chain_der[0]` = leaf) against `roots`, `host`,
-/// and `now_unix` with bounded backtracking DFS across cross-signed intermediates.
+/// and `now_unix`, returning `(leaf_public_key, leaf_spki_der)`.
 pub fn verify_server_cert_chain(
     chain_der: &[Vec<u8>], roots: &[ParsedCert], host: &[u8], now_unix: u64,
-) -> Result<PublicKey, X509Error>
+) -> Result<(PublicKey, Vec<u8>), X509Error>
     ensures { elim result [ Ok _ ↦ (1 ≤ length chain_der.now) × (1 ≤ length roots.now) | Err _ ↦ ⊤ ] }
 {
     if chain_der.is_empty() { return Err(X509Error::EmptyChain); }
     if roots.is_empty() { return Err(X509Error::NoTrustAnchors); }
     let leaf = parse_certificate(&chain_der[0])?;
-    if !check_validity_window(leaf.not_before, leaf.not_after, now_unix) {
-        return Err(X509Error::CertificateExpired);
-    }
+    if !check_validity_window(leaf.not_before, leaf.not_after, now_unix) { return Err(X509Error::CertificateExpired); }
     if !verify_hostname(&leaf, host) { return Err(X509Error::HostnameMismatch); }
     if (leaf.has_key_usage && !leaf.ku_digital_signature) || !leaf.eku_server_auth_ok {
         return Err(X509Error::KeyUsageViolation);
     }
-    let leaf_pk = leaf.public_key.clone();
-    if find_signing_anchor(&leaf, roots, now_unix, 0) { return Ok(leaf_pk); }
+    let (leaf_pk, leaf_spki) = (leaf.public_key.clone(), leaf.spki_raw.clone());
+    if find_signing_anchor(&leaf, roots, now_unix, 0) { return Ok((leaf_pk, leaf_spki)); }
 
     let inters = parse_intermediates(chain_der)?;
-    let mut used: Vec<bool> = Vec::new();
-    let mut k: usize = 0;
+    let (mut used, mut k): (Vec<bool>, usize) = (Vec::new(), 0);
     'init_used: while k < inters.len() { used.push(false); k += 1; }
 
     let mut stack: Vec<ChainFrame> = Vec::new();
@@ -920,7 +915,7 @@ pub fn verify_server_cert_chain(
         let frame = stack[top].clone();
         stack.truncate(top);
         if expand_signing_intermediates(&frame, &inters, roots, now_unix, &mut stack) {
-            return Ok(leaf_pk);
+            return Ok((leaf_pk, leaf_spki));
         }
         steps += 1;
     }
@@ -961,7 +956,8 @@ VeJQJhJTzm7KAqA=\n-----END CERTIFICATE-----\n";
     chain.push(leaf_der[0].clone());
     chain.push(inter_der[0].clone());
     let now_ok: u64 = 1_798_761_600;
-    let leaf_pk = verify_server_cert_chain(&chain, &roots, b"EXAMPLE.com", now_ok).unwrap();
+    let (leaf_pk, leaf_spki) = verify_server_cert_chain(&chain, &roots, b"EXAMPLE.com", now_ok).unwrap();
+    assert!(!leaf_spki.is_empty() && leaf_spki[0] == 0x30);
     assert!(verify_server_cert_chain(&chain, &roots, b"v1.api.example.com", now_ok).is_ok());
     assert!(verify_server_cert_chain(&chain, &roots, b"127.0.0.1", now_ok).is_ok());
     assert!(verify_server_cert_chain(&chain, &roots, b"api.example.com", now_ok) == Err(X509Error::HostnameMismatch));

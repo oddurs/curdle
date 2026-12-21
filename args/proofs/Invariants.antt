@@ -3,8 +3,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
 from Rattle.curdle_args.crate.given use
-    find_close_brace-given, find_eq-given, format_write_out-given, parse_args-given,
-    push_padded_u64-given, validate_method-given
+    find_byte-given, find_close_brace-given, format_write_out-given, has_header_named-given,
+    parse_args-given, parse_one_spki_pin-given, parse_pinned_pubkeys-given, push_padded_u64-given,
+    validate_method-given
 from Rattle.curdle_spec.specs.BytePredicates use no_crlf
 from native.List use length
 from std.Bool use true
@@ -21,12 +22,37 @@ validate_method = record {
   copy-measure = λ now. now.len - now.i;
 }
 
-abbrev pub find_eq {𝓁} : find_eq-given {𝓁, _}
-find_eq = record {
+abbrev pub find_byte {𝓁} : find_byte-given {𝓁, _}
+find_byte = record {
   find = λ now.
       (now.len ≡ length now.bytes.now)
       × (now.i ≤ now.len);
   find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub has_header_named {𝓁} : has_header_named-given {𝓁, _}
+has_header_named = record {
+  hdrs = λ now.
+      (now.n ≡ length now.headers.now)
+      × (now.i ≤ now.n);
+  hdrs-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_one_spki_pin {𝓁} : parse_one_spki_pin-given {𝓁, _}
+parse_one_spki_pin = record {
+  copy32 = λ now.
+      (length now.raw ≡ 32)
+      × (now.k ≤ 32);
+  copy32-measure = λ now. 32 - now.k;
+}
+
+abbrev pub parse_pinned_pubkeys {𝓁} : parse_pinned_pubkeys-given {𝓁, _}
+parse_pinned_pubkeys = record {
+  split = λ now.
+      (now.len ≡ length now.spec.now)
+      × (now.start ≤ now.i)
+      × (now.i ≤ now.len);
+  split-measure = λ now. now.len - now.i;
 }
 
 abbrev pub parse_args {𝓁} : parse_args-given {𝓁, _}
