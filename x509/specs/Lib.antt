@@ -1,0 +1,14 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ◌≡◌
+
+pub from Rattle.curdle_spec.specs.BytePredicates use ascii_lower_byte, eq_ascii_ci
+
+abbrev pub valid_at_time : ℕ → ℕ → ℕ → Bool
+valid_at_time not_before not_after now_unix =
+    leb not_before now_unix && leb now_unix not_after
+
+pub valid_at_time_refl :
+    (t : ℕ) → valid_at_time t t t ≡ true
+valid_at_time_refl _ = grind
