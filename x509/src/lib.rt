@@ -903,6 +903,15 @@ pub fn verify_server_cert_chain(
     if (leaf.has_key_usage && !leaf.ku_digital_signature) || !leaf.eku_server_auth_ok {
         return Err(X509Error::KeyUsageViolation);
     }
+    // An end-entity certificate must not itself be a CA. RFC 5280 permits it and
+    // `openssl verify` accepts it, but the CA/Browser Forum baseline requirements
+    // forbid it and browsers reject it: without this, any CA in a trusted chain --
+    // including a cross-signed intermediate -- can serve as any name it is willing
+    // to assert. `is_ca` is already parsed and already consulted for issuers in
+    // `ca_can_issue`; this applies it to the leaf.
+    if leaf.is_ca {
+        return Err(X509Error::KeyUsageViolation);
+    }
     let leaf_pk = leaf.public_key.clone();
     if find_signing_anchor(&leaf, roots, now_unix, 0) { return Ok(leaf_pk); }
 
@@ -994,4 +1003,57 @@ VeJQJhJTzm7KAqA=\n-----END CERTIFICATE-----\n";
     assert!(!verify_tls13_signature(&leaf_pk, 0x0503, &cv_msg, &cv_sig) && !verify_tls13_signature(&leaf_pk, 0x0401, &cv_msg, &cv_sig));
     let v6 = parse_ipv6_octets(b"2001:db8::1").unwrap();
     assert!(v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 && v6[14] == 0 && v6[15] == 1);
+}
+
+#[test]
+#[partial]
+fn test_x509_rejects_ca_true_leaf() {
+    // A certificate that is a perfectly good server certificate in every other
+    // respect -- correct SAN, digitalSignature, serverAuth, in date, signed by a
+    // trusted root -- but carrying basicConstraints CA:TRUE.
+    //
+    // RFC 5280 does not forbid this, and `openssl verify -CAfile root.crt
+    // leaf.crt` returns OK on this exact pair. The CA/Browser Forum baseline
+    // requirements do forbid it and browsers reject it, because accepting one
+    // means any CA in a trusted chain can serve as any name it will assert.
+    let root_pem =
+        b"-----BEGIN CERTIFICATE-----\n\
+        MIIBpTCCAUugAwIBAgIUId7HCLqM7nhN9FxH8Ds2BE8AN44wCgYIKoZIzj0EAwIw\n\
+        IDEeMBwGA1UEAwwVQ3VyZGxlIGlzQ0EgVGVzdCBSb290MB4XDTI2MTIyMTE3MDQw\n\
+        OFoXDTM2MTIxODE3MDQwOFowIDEeMBwGA1UEAwwVQ3VyZGxlIGlzQ0EgVGVzdCBS\n\
+        b290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpDTz8ANl2UNYZgHxVHApnqI7\n\
+        8MOsrRHsnTJztQgXFtt/+p6QKy4aJu4sz7ER/AmUbLCwL7+zzzpsXE8yTNts/aNj\n\
+        MGEwHQYDVR0OBBYEFHntTc1i+efwY/drfavSodNh+ztUMB8GA1UdIwQYMBaAFHnt\n\
+        Tc1i+efwY/drfavSodNh+ztUMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQD\n\
+        AgEGMAoGCCqGSM49BAMCA0gAMEUCIQCYPDda/gTCLxvuzNoEggln7FFLRusYpiQX\n\
+        Yg8cm/GM9QIgTsayzXNiisgr9H/HOCoOeKYG6+Andl2xSn0+nQFx4S0=\n\
+        -----END CERTIFICATE-----\n";
+
+    let leaf_pem =
+        b"-----BEGIN CERTIFICATE-----\n\
+        MIIByjCCAXCgAwIBAgIUL7OUg5wCPW2uYKwD1yHJ1Pvk8hcwCgYIKoZIzj0EAwIw\n\
+        IDEeMBwGA1UEAwwVQ3VyZGxlIGlzQ0EgVGVzdCBSb290MB4XDTI2MTIyMTE3MDQw\n\
+        OFoXDTM2MTIxODE3MDQwOFowFjEUMBIGA1UEAwwLZXhhbXBsZS5jb20wWTATBgcq\n\
+        hkjOPQIBBggqhkjOPQMBBwNCAATuYOoQQWR/eMZ/0oDI+LUjtYNlkHzDQ0iH8cod\n\
+        BnOdeEZW+GoaxOTAJ5CaD1RXZbtZjuKB0zSWo2BhvzYO9ycko4GRMIGOMA8GA1Ud\n\
+        EwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n\
+        MBYGA1UdEQQPMA2CC2V4YW1wbGUuY29tMB0GA1UdDgQWBBQzpSaE8NKUQjrELuqa\n\
+        rIH/ptfJZTAfBgNVHSMEGDAWgBR57U3NYvnn8GP3a32r0qHTYfs7VDAKBggqhkjO\n\
+        PQQDAgNIADBFAiEAyYAApDMutwcYhU6Ua9KC4ITM7N+78NF9tJqJmlnUUTQCIBSO\n\
+        AInbWas4xzHT6r/jAckDUE9Om07/bfqwk66rFtft\n\
+        -----END CERTIFICATE-----\n";
+
+    let roots = parse_ca_bundle(root_pem).unwrap();
+    let leaf_der = parse_pem_certificates(leaf_pem).unwrap();
+    assert!(roots.len() == 1 && leaf_der.len() == 1);
+
+    let leaf = parse_certificate(&leaf_der[0]).unwrap();
+    assert!(leaf.is_ca, "fixture must be CA:TRUE or this test proves nothing");
+    assert!(leaf.ku_digital_signature && leaf.eku_server_auth_ok);
+
+    let mut chain: Vec<Vec<u8>> = Vec::new();
+    chain.push(leaf_der[0].clone());
+    // Mid-validity, so this can neither pass nor fail for a date reason.
+    let now: u64 = 1_800_000_000;
+    assert!(verify_server_cert_chain(&chain, &roots, b"example.com", now).is_err());
 }
