@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+rattle_binary(
+    name = "curdle",
+    o3 = True,
+    visibility = ["//visibility:public"],
+    whole_program = True,
+    deps = [
+        "//args:curdle_args",
+        "//encoding:curdle_encoding",
+        "//http:curdle_http",
+        "//spec:curdle_spec",
+        "//tls13:curdle_tls13",
+        "//url:curdle_url",
+        "//x509:curdle_x509",
+        "@rattle//library/std",
+    ],
+    test_deps = [
+        "//sha2:curdle_sha2",
+        "//x25519:curdle_x25519",
+    ],
+)
+
+rattle_test(
+    name = "curdle_cli_test",
+    crate = ":curdle",
+)

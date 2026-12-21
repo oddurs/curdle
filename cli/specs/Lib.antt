@@ -1,0 +1,17 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Path use ◌≡◌
+
+-- True when an HTTP status code is an error status (>= 400) under `-f` / `--fail`.
+abbrev pub is_http_error_status : ℕ → Bool
+is_http_error_status status = leb 400 status
+
+-- True when `-f` / `--fail` requires aborting the transfer with curl exit code 22.
+abbrev pub should_fail_http : Bool → ℕ → Bool
+should_fail_http fail_flag status = fail_flag && is_http_error_status status
+
+-- Non-error HTTP statuses (<= 399) never trigger `-f` failure regardless of flag state.
+pub no_http_failure_below_400 :
+    (fail_flag : Bool) → (status : ℕ) → leb status 399 ≡ true → should_fail_http fail_flag status ≡ false
+no_http_failure_below_400 _ _ h = grind h
