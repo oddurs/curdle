@@ -11,19 +11,19 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Instant, UNIX_EPOCH};
 
-use curdle_args::{ArgError, CliOptions, OutputTarget, parse_args};
+use curdle_args::{ArgError, CliOptions, OutputTarget, TransferMetrics, format_write_out, parse_args};
 use curdle_encoding::{base64_encode, eq_ignore_ascii_case, format_u64_decimal};
 use curdle_http::{
-    BodyFraming, ChunkStep, RedirectAction, RequestInput, ResponseHead, decode_chunked,
-    find_header_end, get_header, is_interim_status, parse_response_head, redirect_action,
-    serialize_request, split_header_line,
+    BodyFraming, RedirectAction, RequestInput, ResponseHead, decode_chunked_from, find_header_end,
+    get_header, is_interim_status, parse_response_head, redirect_action, serialize_request,
+    split_header_line,
 };
 use curdle_tls13::{
     AppRecord, ClientHandshake, HandshakeStep, TlsError, TlsSession, record_fragment_len,
 };
 use curdle_url::{
-    ParsedUrl, Scheme, UrlError, host_header, parse_url, remote_filename, resolve_redirect,
-    should_forward_auth,
+    ParsedUrl, Scheme, UrlError, format_effective_url, host_header, parse_url, remote_filename,
+    resolve_redirect, should_forward_auth,
 };
 use curdle_x509::{ParsedCert, parse_ca_bundle};
 
@@ -44,18 +44,14 @@ pub const EXIT_PEER_FAILED_VERIFICATION: u8 = 60;
 pub const EXIT_SSL_CACERT_BADFILE: u8 = 77;
 
 const SYSTEM_CA_PATHS: [&[u8]; 4] = [
-    b"/etc/ssl/certs/ca-certificates.crt",
-    b"/etc/pki/tls/certs/ca-bundle.crt",
-    b"/etc/ssl/ca-bundle.pem",
-    b"/etc/ssl/cert.pem",
+    b"/etc/ssl/certs/ca-certificates.crt", b"/etc/pki/tls/certs/ca-bundle.crt",
+    b"/etc/ssl/ca-bundle.pem", b"/etc/ssl/cert.pem",
 ];
 const MAX_HEADER_BYTES: usize = 262_144;
-const MAX_BODY_BYTES: usize = 268_435_456;
+const MAX_CHUNK_BUF_BYTES: usize = 268_435_456;
+const MAX_BODY_BYTES_U64: u64 = 17_179_869_184;
 const EINTR_NEG: isize = -4;
-
-const VERSION_TEXT: &[u8] =
-    b"curdle 0.1.0 (x86_64-linux) HTTP/1.1 TLS/1.3 (TLS_CHACHA20_POLY1305_SHA256)\n";
-
+const VERSION_TEXT: &[u8] = b"curdle 0.1.0 (x86_64-linux) HTTP/1.1 TLS/1.3 (TLS_CHACHA20_POLY1305_SHA256)\n";
 const HELP_TEXT: &[u8] = b"Usage: curdle [options...] <url>\n\
 Options:\n\
   -X, --request <method>        HTTP request method\n\
@@ -77,20 +73,22 @@ Options:\n\
       --connect-timeout <secs>  Maximum time allowed for connection\n\
   -k, --insecure                Skip X.509 chain/hostname/time verification\n\
       --cacert <file>           CA certificate bundle PEM file\n\
+  -w, --write-out <format>      Print transfer telemetry after completion\n\
   -h, --help                    Show help text and exit\n\
   -V, --version                 Show version information and exit\n";
 
 #[derive(Clone, Copy, Drop)]
-struct TlsSeed {
-    client_random: [u8; 32], session_id: [u8; 32], ephemeral_secret: [u8; 32], now_unix: u64,
-}
-
+struct TlsSeed { client_random: [u8; 32], session_id: [u8; 32], ephemeral_secret: [u8; 32], now_unix: u64 }
 #[derive(Clone, Copy, Drop)]
 struct CliFailure { code: u8, msg: &'static [u8] }
-
 fn fail(code: u8, msg: &'static [u8]) -> CliFailure { CliFailure { code, msg } }
-
-fn copy_slice(bytes: &[u8]) -> Vec<u8> { let mut out = Vec::new(); out.extend_from_bytes(bytes); out }
+fn copy_slice(bytes: &[u8]) -> Vec<u8>
+    ensures { length result ≡ length bytes.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(bytes);
+    out
+}
 
 pub fn classify_final_status(fail_on_error: bool, status: u16) -> u8
     ensures {
@@ -139,9 +137,7 @@ fn fill_random_32(out: &mut [u8; 32]) -> Result<(), CliFailure> {
 
 #[unconfined]
 fn live_tls_seed() -> Result<TlsSeed, CliFailure> {
-    let mut client_random = [0u8; 32];
-    let mut session_id = [0u8; 32];
-    let mut ephemeral_secret = [0u8; 32];
+    let (mut client_random, mut session_id, mut ephemeral_secret) = ([0u8; 32], [0u8; 32], [0u8; 32]);
     fill_random_32(&mut client_random)?;
     fill_random_32(&mut session_id)?;
     fill_random_32(&mut ephemeral_secret)?;
@@ -154,8 +150,7 @@ fn live_tls_seed() -> Result<TlsSeed, CliFailure> {
 #[unconfined]
 fn emit_error(silent: bool, show_error: bool, err: CliFailure) {
     if silent && !show_error { return; }
-    let mut line = Vec::new();
-    line.extend_from_bytes(b"curdle: (");
+    let mut line = copy_slice(b"curdle: (");
     line.extend_from_bytes(&format_u64_decimal(err.code as u64));
     line.extend_from_bytes(b") ");
     line.extend_from_bytes(err.msg);
@@ -166,8 +161,7 @@ fn emit_error(silent: bool, show_error: bool, err: CliFailure) {
 #[unconfined]
 fn log_verbose_info(verbose: bool, text: &[u8], detail: &[u8]) {
     if !verbose { return; }
-    let mut line = Vec::new();
-    line.extend_from_bytes(b"* ");
+    let mut line = copy_slice(b"* ");
     line.extend_from_bytes(text);
     line.extend_from_bytes(detail);
     line.push(b'\n');
@@ -177,14 +171,12 @@ fn log_verbose_info(verbose: bool, text: &[u8], detail: &[u8]) {
 #[unconfined]
 fn log_verbose_headers(verbose: bool, prefix: &[u8], raw_head: &[u8]) {
     if !verbose { return; }
-    let mut start: usize = 0;
-    let mut i: usize = 0;
+    let (mut start, mut i): (usize, usize) = (0, 0);
     while i < raw_head.len() {
         if raw_head[i] == b'\n' {
             let end = if i > start && raw_head[i - 1] == b'\r' { i - 1 } else { i };
             if end > start {
-                let mut line = Vec::new();
-                line.extend_from_bytes(prefix);
+                let mut line = copy_slice(prefix);
                 line.extend_from_bytes(&raw_head[start..end]);
                 line.push(b'\n');
                 let _ = io::stderr().write_all(&line);
@@ -199,18 +191,14 @@ fn log_verbose_headers(verbose: bool, prefix: &[u8], raw_head: &[u8]) {
 fn compute_deadline(max_time_secs: Option<u64>) -> Result<Option<Instant>, CliFailure> {
     let Some(secs) = max_time_secs else { return Ok(None) };
     if secs == 0 { return Ok(None); }
-    let Ok(now) = Instant::try_now() else {
-        return Err(fail(EXIT_FAILED_INIT, b"monotonic clock unavailable"));
-    };
+    let Ok(now) = Instant::try_now() else { return Err(fail(EXIT_FAILED_INIT, b"monotonic clock unavailable")); };
     Ok(now.checked_add(Duration::from_secs(secs)))
 }
 
 #[unconfined]
 fn remaining_budget(deadline: Option<Instant>) -> Result<Option<Duration>, CliFailure> {
     let Some(dl) = deadline else { return Ok(None) };
-    let Ok(now) = Instant::try_now() else {
-        return Err(fail(EXIT_FAILED_INIT, b"monotonic clock unavailable"));
-    };
+    let Ok(now) = Instant::try_now() else { return Err(fail(EXIT_FAILED_INIT, b"monotonic clock unavailable")); };
     match dl.checked_duration_since(now) {
         Some(rem) if !rem.is_zero() => Ok(Some(rem)),
         _ => Err(fail(EXIT_OPERATION_TIMEDOUT, b"transfer timed out")),
@@ -248,6 +236,7 @@ fn connect_tcp(
         };
         match res {
             Ok(stream) => {
+                let _ = stream.set_nodelay(true);
                 let rw_to = remaining_budget(deadline)?;
                 let _ = stream.set_read_timeout(rw_to);
                 let _ = stream.set_write_timeout(rw_to);
@@ -284,7 +273,7 @@ fn read_raw_tls_record(stream: &mut TcpStream) -> Result<Option<([u8; 5], Vec<u8
 #[unconfined]
 fn establish_tls13(
     stream: &mut TcpStream, host: &[u8], insecure: bool, roots: &[ParsedCert], seed: &TlsSeed, verbose: bool,
-) -> Result<TlsSession, CliFailure> {
+) -> Result<(TlsSession, Vec<u8>), CliFailure> {
     let (ch_wire, mut hs) = match ClientHandshake::start(
         &seed.client_random, &seed.session_id, &seed.ephemeral_secret, host, insecure, seed.now_unix,
     ) {
@@ -301,11 +290,8 @@ fn establish_tls13(
         match hs.process_server_record(&hdr, &frag, roots) {
             Ok(HandshakeStep::NeedMore) => {}
             Ok(HandshakeStep::Finished { client_flight, session }) => {
-                if let Err(e) = stream.write_all(&client_flight) {
-                    return Err(map_io_timeout_or(&e, EXIT_SSL_CONNECT_ERROR, b"failed sending Client Finished"));
-                }
                 log_verbose_info(verbose, b"TLS 1.3 handshake complete (TLS_CHACHA20_POLY1305_SHA256)", b"");
-                return Ok(session);
+                return Ok((session, client_flight));
             }
             Err(e) => return Err(map_tls_error(e)),
         }
@@ -313,8 +299,8 @@ fn establish_tls13(
 }
 
 #[unconfined]
-fn transport_send_all(
-    stream: &mut TcpStream, tls: &mut Option<TlsSession>, payload: &[u8],
+fn transport_send_request(
+    stream: &mut TcpStream, tls: &mut Option<TlsSession>, pending_flight: Vec<u8>, payload: &[u8],
 ) -> Result<(), CliFailure> {
     match tls {
         None => match stream.write_all(payload) {
@@ -323,7 +309,9 @@ fn transport_send_all(
         },
         Some(session) => {
             let wire = match session.seal_app_data(payload) { Ok(w) => w, Err(e) => return Err(map_tls_error(e)) };
-            match stream.write_all(&wire) {
+            let mut burst = pending_flight;
+            burst.extend_from_bytes(&wire);
+            match stream.write_all(&burst) {
                 Ok(()) => Ok(()),
                 Err(e) => Err(map_io_timeout_or(&e, EXIT_RECV_ERROR, b"failed sending TLS request")),
             }
@@ -335,14 +323,13 @@ fn transport_send_all(
 fn transport_recv_into(
     stream: &mut TcpStream, tls: &mut Option<TlsSession>, out: &mut Vec<u8>,
 ) -> Result<usize, CliFailure> {
-    if out.len() > MAX_BODY_BYTES { return Err(fail(EXIT_RECV_ERROR, b"response exceeds maximum size limit")); }
     match tls {
         None => {
-            let mut tmp = [0u8; 8192];
+            let mut tmp = [0u8; 16384];
             match stream.read(&mut tmp) {
                 Ok(0) => Ok(0),
                 Ok(n) => {
-                    let clamped = if n > 8192 { 8192 } else { n };
+                    let clamped = if n > 16384 { 16384 } else { n };
                     out.extend_from_bytes(&tmp[..clamped]);
                     Ok(clamped)
                 }
@@ -374,11 +361,22 @@ fn transport_recv_into(
 }
 
 #[unconfined]
-fn read_http_response(
-    stream: &mut TcpStream, tls: &mut Option<TlsSession>, request_is_head: bool, verbose: bool,
+fn elapsed_us(t0: Option<Instant>) -> u64 {
+    let Some(start) = t0 else { return 0 };
+    let Ok(now) = Instant::try_now() else { return 0 };
+    let Some(dur) = now.checked_duration_since(start) else { return 0 };
+    let us = dur.as_micros();
+    if us > (u64::MAX as u128) { u64::MAX } else { us as u64 }
+}
+
+#[unconfined]
+fn read_http_head(
+    stream: &mut TcpStream, tls: &mut Option<TlsSession>, request_is_head: bool,
+    verbose: bool, t0: Option<Instant>, ttfb_us: &mut u64,
 ) -> Result<(ResponseHead, Vec<u8>), CliFailure> {
     let mut rx_buf: Vec<u8> = Vec::new();
-    let head: ResponseHead = loop {
+    let mut saw_first = false;
+    loop {
         if let Some(end) = find_header_end(&rx_buf) {
             let parsed = match parse_response_head(&rx_buf[..end], request_is_head) {
                 Ok(h) => h,
@@ -387,61 +385,98 @@ fn read_http_response(
             rx_buf = copy_slice(&rx_buf[end..]);
             log_verbose_headers(verbose, b"< ", &parsed.raw_head);
             if is_interim_status(parsed.status) { continue; }
-            break parsed;
+            return Ok((parsed, rx_buf));
         }
         if rx_buf.len() > MAX_HEADER_BYTES {
             return Err(fail(EXIT_WEIRD_SERVER_REPLY, b"HTTP response headers too large"));
         }
         let n = transport_recv_into(stream, tls, &mut rx_buf)?;
+        if !saw_first && n > 0 {
+            *ttfb_us = elapsed_us(t0);
+            saw_first = true;
+        }
         if n == 0 { return Err(fail(EXIT_RECV_ERROR, b"empty or incomplete HTTP response from server")); }
-    };
+    }
+}
 
-    let body: Vec<u8> = match head.framing {
-        BodyFraming::NoBody => Vec::new(),
-        BodyFraming::ContentLength(cl) => {
-            if cl > (MAX_BODY_BYTES as u64) {
-                return Err(fail(EXIT_RECV_ERROR, b"Content-Length exceeds maximum size limit"));
-            }
-            let want = cl as usize;
-            while rx_buf.len() < want {
-                let n = transport_recv_into(stream, tls, &mut rx_buf)?;
-                if n == 0 { return Err(fail(EXIT_RECV_ERROR, b"transfer closed with bytes remaining")); }
-            }
-            rx_buf.truncate(want);
-            rx_buf
-        }
-        BodyFraming::Chunked => loop {
-            match decode_chunked(&rx_buf) {
-                Ok(ChunkStep::Complete { body, .. }) => break body,
-                Ok(ChunkStep::NeedMore) => {
-                    let n = transport_recv_into(stream, tls, &mut rx_buf)?;
-                    if n == 0 { return Err(fail(EXIT_RECV_ERROR, b"truncated chunked HTTP response")); }
+#[unconfined]
+fn sink_write(out_file: &mut Option<fs::File>, bytes: &[u8]) -> Result<(), CliFailure> {
+    if bytes.is_empty() { return Ok(()); }
+    match out_file {
+        Some(f) => if f.write_all(bytes).is_err() { return Err(fail(EXIT_WRITE_ERROR, b"failed writing output file")); },
+        None => if io::stdout().write_all(bytes).is_err() { return Err(fail(EXIT_WRITE_ERROR, b"failed writing output to stdout")); },
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn stream_http_body(
+    stream: &mut TcpStream, tls: &mut Option<TlsSession>, framing: BodyFraming,
+    mut rx_buf: Vec<u8>, out_file: &mut Option<fs::File>,
+) -> Result<u64, CliFailure> {
+    match framing {
+        BodyFraming::NoBody => Ok(0),
+        BodyFraming::ContentLength(want) => {
+            if want > MAX_BODY_BYTES_U64 { return Err(fail(EXIT_RECV_ERROR, b"Content-Length exceeds maximum size limit")); }
+            let init_take = if (rx_buf.len() as u64) > want { want as usize } else { rx_buf.len() };
+            sink_write(out_file, &rx_buf[..init_take])?;
+            let mut written: u64 = init_take as u64;
+            rx_buf.clear();
+            while written < want {
+                if transport_recv_into(stream, tls, &mut rx_buf)? == 0 {
+                    return Err(fail(EXIT_RECV_ERROR, b"transfer closed with bytes remaining"));
                 }
-                Err(_) => return Err(fail(EXIT_WEIRD_SERVER_REPLY, b"malformed chunked encoding")),
+                let rem = want - written;
+                let take = if (rx_buf.len() as u64) > rem { rem as usize } else { rx_buf.len() };
+                sink_write(out_file, &rx_buf[..take])?;
+                written += take as u64;
+                rx_buf.clear();
             }
-        },
-        BodyFraming::UntilEof => {
-            loop {
-                let n = transport_recv_into(stream, tls, &mut rx_buf)?;
-                if n == 0 { break; }
-            }
-            rx_buf
+            Ok(written)
         }
-    };
-    Ok((head, body))
+        BodyFraming::Chunked => {
+            let (mut total, mut decoded): (u64, Vec<u8>) = (0, Vec::new());
+            loop {
+                let (done, consumed) = match decode_chunked_from(&rx_buf, 0, &mut decoded) {
+                    Ok(pair) => pair,
+                    Err(_) => return Err(fail(EXIT_WEIRD_SERVER_REPLY, b"malformed chunked encoding")),
+                };
+                if !decoded.is_empty() {
+                    total = total.saturating_add(decoded.len() as u64);
+                    if total > MAX_BODY_BYTES_U64 { return Err(fail(EXIT_RECV_ERROR, b"response exceeds maximum size limit")); }
+                    sink_write(out_file, &decoded)?;
+                    decoded.clear();
+                }
+                if done { return Ok(total); }
+                if consumed > 0 { rx_buf = copy_slice(&rx_buf[consumed..]); }
+                if rx_buf.len() > MAX_CHUNK_BUF_BYTES { return Err(fail(EXIT_RECV_ERROR, b"oversized single HTTP chunk")); }
+                if transport_recv_into(stream, tls, &mut rx_buf)? == 0 {
+                    return Err(fail(EXIT_RECV_ERROR, b"truncated chunked HTTP response"));
+                }
+            }
+        }
+        BodyFraming::UntilEof => {
+            let mut total: u64 = rx_buf.len() as u64;
+            sink_write(out_file, &rx_buf)?;
+            rx_buf.clear();
+            while transport_recv_into(stream, tls, &mut rx_buf)? != 0 {
+                total = total.saturating_add(rx_buf.len() as u64);
+                if total > MAX_BODY_BYTES_U64 { return Err(fail(EXIT_RECV_ERROR, b"response exceeds maximum size limit")); }
+                sink_write(out_file, &rx_buf)?;
+                rx_buf.clear();
+            }
+            Ok(total)
+        }
+    }
 }
 
 fn filter_extra_headers(raw_headers: &[Vec<u8>], keep_auth: bool) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     let mut i: usize = 0;
     while i < raw_headers.len() {
-        let keep = if keep_auth {
-            true
-        } else {
-            match split_header_line(&raw_headers[i]) {
-                Ok(h) => !eq_ignore_ascii_case(&h.name, b"Authorization"),
-                Err(_) => true,
-            }
+        let keep = keep_auth || match split_header_line(&raw_headers[i]) {
+            Ok(h) => !eq_ignore_ascii_case(&h.name, b"Authorization"),
+            Err(_) => true,
         };
         if keep { out.push(copy_slice(&raw_headers[i])); }
         i += 1;
@@ -457,13 +492,9 @@ fn load_trust_anchors(cacert_opt: &Option<Vec<u8>>) -> Result<Vec<ParsedCert>, C
             Err(_) => return Err(fail(EXIT_SSL_CACERT_BADFILE, b"problem reading CA certificate bundle")),
         },
         None => {
-            let mut found: Option<Vec<u8>> = None;
-            let mut idx: usize = 0;
+            let (mut found, mut idx): (Option<Vec<u8>>, usize) = (None, 0);
             while idx < 4 {
-                if let Ok(b) = fs::read(RefOsStr::from_bytes(SYSTEM_CA_PATHS[idx])) {
-                    found = Some(b);
-                    break;
-                }
+                if let Ok(b) = fs::read(RefOsStr::from_bytes(SYSTEM_CA_PATHS[idx])) { found = Some(b); break; }
                 idx += 1;
             }
             match found {
@@ -492,6 +523,7 @@ fn execute_transfer(opts: &CliOptions, custom_seed: Option<TlsSeed>) -> Result<(
         },
     };
 
+    let t0 = Instant::try_now().ok();
     let deadline = compute_deadline(opts.max_time_secs)?;
     let mut cached_roots: Option<Vec<ParsedCert>> = None;
     let mut curr_url = initial_url;
@@ -501,6 +533,7 @@ fn execute_transfer(opts: &CliOptions, custom_seed: Option<TlsSeed>) -> Result<(
     let mut hops: u32 = 0;
     let mut collected_heads: Vec<u8> = Vec::new();
 
+    let (mut tcp, mut t_connect_us, mut t_appconnect_us);
     loop {
         let basic_auth_b64: Option<Vec<u8>> = if same_origin_chain {
             match opts.user_auth {
@@ -510,67 +543,52 @@ fn execute_transfer(opts: &CliOptions, custom_seed: Option<TlsSeed>) -> Result<(
         } else {
             match curr_url.userinfo { Some(ref ui) => Some(base64_encode(ui)), None => None }
         };
-
         let req_input = RequestInput {
             method: copy_slice(&curr_method), target: copy_slice(&curr_url.path_and_query),
             host_header: host_header(&curr_url), user_agent: copy_slice(&opts.user_agent),
             basic_auth_b64, extra_headers: filter_extra_headers(&opts.headers, same_origin_chain),
             body: match curr_body { Some(ref b) => Some(copy_slice(b)), None => None },
         };
-        let req_wire = match serialize_request(&req_input) {
-            Ok(w) => w,
-            Err(_) => return Err(fail(EXIT_FAILED_INIT, b"invalid HTTP request or header syntax")),
+        let Ok(req_wire) = serialize_request(&req_input) else {
+            return Err(fail(EXIT_FAILED_INIT, b"invalid HTTP request or header syntax"));
         };
 
-        let (resp_head, resp_body) = {
-            let auth_disp = curdle_url::connect_authority(&curr_url);
-            log_verbose_info(opts.verbose, b"Connecting to ", &auth_disp);
-            let mut tcp = connect_tcp(&curr_url, opts.connect_timeout_secs, deadline)?;
-            let mut tls: Option<TlsSession> = match curr_url.scheme {
-                Scheme::Http => None,
-                Scheme::Https => {
-                    if !opts.insecure && cached_roots.is_none() {
-                        cached_roots = Some(load_trust_anchors(&opts.cacert)?);
-                    }
-                    let empty_roots: [ParsedCert; 0] = [];
-                    let roots_slice: &[ParsedCert] = match cached_roots {
-                        Some(ref r) => r.as_slice(),
-                        None => &empty_roots,
-                    };
-                    let seed = match custom_seed { Some(s) => s, None => live_tls_seed()? };
-                    Some(establish_tls13(
-                        &mut tcp, &curr_url.host, opts.insecure, roots_slice, &seed, opts.verbose,
-                    )?)
+        log_verbose_info(opts.verbose, b"Connecting to ", &curdle_url::connect_authority(&curr_url));
+        tcp = connect_tcp(&curr_url, opts.connect_timeout_secs, deadline)?;
+        t_connect_us = elapsed_us(t0);
+        t_appconnect_us = 0;
+        let (mut tls, pending_flight): (Option<TlsSession>, Vec<u8>) = match curr_url.scheme {
+            Scheme::Http => (None, Vec::new()),
+            Scheme::Https => {
+                if !opts.insecure && cached_roots.is_none() {
+                    cached_roots = Some(load_trust_anchors(&opts.cacert)?);
                 }
-            };
-
-            if let Some(req_head_end) = find_header_end(&req_wire) {
-                log_verbose_headers(opts.verbose, b"> ", &req_wire[..req_head_end]);
+                let empty_roots: [ParsedCert; 0] = [];
+                let roots_slice: &[ParsedCert] = match cached_roots { Some(ref r) => r.as_slice(), None => &empty_roots };
+                let seed = match custom_seed { Some(s) => s, None => live_tls_seed()? };
+                let (sess, flight) = establish_tls13(&mut tcp, &curr_url.host, opts.insecure, roots_slice, &seed, opts.verbose)?;
+                t_appconnect_us = elapsed_us(t0);
+                (Some(sess), flight)
             }
-            transport_send_all(&mut tcp, &mut tls, &req_wire)?;
-            let req_is_head = eq_ignore_ascii_case(&curr_method, b"HEAD");
-            read_http_response(&mut tcp, &mut tls, req_is_head, opts.verbose)?
         };
+
+        if let Some(req_head_end) = find_header_end(&req_wire) {
+            log_verbose_headers(opts.verbose, b"> ", &req_wire[..req_head_end]);
+        }
+        transport_send_request(&mut tcp, &mut tls, pending_flight, &req_wire)?;
+        let req_is_head = eq_ignore_ascii_case(&curr_method, b"HEAD");
+        let mut t_ttfb_us: u64 = elapsed_us(t0);
+        let (resp_head, leftover) = read_http_head(&mut tcp, &mut tls, req_is_head, opts.verbose, t0, &mut t_ttfb_us)?;
 
         if opts.follow_redirects {
             let action = redirect_action(resp_head.status, &curr_method);
             if action != RedirectAction::None {
                 if let Some(loc) = get_header(&resp_head.headers, b"Location") {
-                    if hops >= opts.max_redirs {
-                        return Err(fail(EXIT_TOO_MANY_REDIRECTS, b"maximum redirects followed"));
-                    }
-                    let next_url = match resolve_redirect(&curr_url, loc) {
-                        Ok(u) => u,
-                        Err(e) => return Err(map_url_error(e)),
-                    };
-                    if opts.include_headers || opts.head_only {
-                        collected_heads.extend_from_bytes(&resp_head.raw_head);
-                    }
+                    if hops >= opts.max_redirs { return Err(fail(EXIT_TOO_MANY_REDIRECTS, b"maximum redirects followed")); }
+                    let next_url = match resolve_redirect(&curr_url, loc) { Ok(u) => u, Err(e) => return Err(map_url_error(e)) };
+                    if opts.include_headers || opts.head_only { collected_heads.extend_from_bytes(&resp_head.raw_head); }
                     same_origin_chain = same_origin_chain && should_forward_auth(&curr_url, &next_url);
-                    if action == RedirectAction::FollowToGet {
-                        curr_method = copy_slice(b"GET");
-                        curr_body = None;
-                    }
+                    if action == RedirectAction::FollowToGet { curr_method = copy_slice(b"GET"); curr_body = None; }
                     curr_url = next_url;
                     hops += 1;
                     continue;
@@ -582,23 +600,39 @@ fn execute_transfer(opts: &CliOptions, custom_seed: Option<TlsSeed>) -> Result<(
             return Err(fail(EXIT_HTTP_RETURNED_ERROR, b"HTTP server returned error status"));
         }
 
-        let mut output_bytes = collected_heads;
-        if opts.include_headers || opts.head_only { output_bytes.extend_from_bytes(&resp_head.raw_head); }
-        if !opts.head_only { output_bytes.extend_from_bytes(&resp_body); }
-
-        match final_output {
-            OutputTarget::Stdout => {
-                if io::stdout().write_all(&output_bytes).is_err() || io::stdout().lock().flush().is_err() {
-                    return Err(fail(EXIT_WRITE_ERROR, b"failed writing output to stdout"));
-                }
-            }
+        let mut out_file: Option<fs::File> = match final_output {
             OutputTarget::File(ref path) => {
-                if fs::write(RefOsStr::from_bytes(path), output_bytes.as_slice()).is_err() {
-                    return Err(fail(EXIT_WRITE_ERROR, b"failed writing output file"));
+                match fs::OpenOptions::new().write(true).create(true).truncate(true).open(RefOsStr::from_bytes(path)) {
+                    Ok(f) => Some(f),
+                    Err(_) => return Err(fail(EXIT_WRITE_ERROR, b"failed opening output file")),
                 }
             }
-            OutputTarget::RemoteName => {}
+            _ => None,
+        };
+        sink_write(&mut out_file, &collected_heads)?;
+        if opts.include_headers || opts.head_only { sink_write(&mut out_file, &resp_head.raw_head)?; }
+        let body_bytes: u64 = if opts.head_only {
+            0
+        } else {
+            stream_http_body(&mut tcp, &mut tls, resp_head.framing, leftover, &mut out_file)?
+        };
+        drop(out_file);
+
+        if let Some(ref w_tmpl) = opts.write_out {
+            let t_total_us = elapsed_us(t0);
+            let scheme_str = match curr_url.scheme { Scheme::Http => copy_slice(b"HTTP"), Scheme::Https => copy_slice(b"HTTPS") };
+            let m = TransferMetrics {
+                http_code: resp_head.status, num_redirects: hops, size_download: body_bytes,
+                size_header: (collected_heads.len() + resp_head.raw_head.len()) as u64,
+                time_connect_us: t_connect_us, time_appconnect_us: t_appconnect_us,
+                time_starttransfer_us: t_ttfb_us, time_total_us: t_total_us,
+                url_effective: format_effective_url(&curr_url), scheme: scheme_str,
+            };
+            if io::stdout().write_all(&format_write_out(w_tmpl, &m)).is_err() {
+                return Err(fail(EXIT_WRITE_ERROR, b"failed writing telemetry to stdout"));
+            }
         }
+        if io::stdout().lock().flush().is_err() { return Err(fail(EXIT_WRITE_ERROR, b"failed flushing stdout")); }
         return Ok(());
     }
 }
@@ -620,26 +654,15 @@ fn run_cli_with_seed(argv: &[Vec<u8>], custom_seed: Option<TlsSeed>) -> u8 {
             return EXIT_FAILED_INIT;
         }
     };
-
     if opts.show_help {
-        if io::stdout().write_all(HELP_TEXT).is_err() || io::stdout().lock().flush().is_err() {
-            return EXIT_WRITE_ERROR;
-        }
-        return EXIT_OK;
+        return if io::stdout().write_all(HELP_TEXT).is_err() || io::stdout().lock().flush().is_err() { EXIT_WRITE_ERROR } else { EXIT_OK };
     }
     if opts.show_version {
-        if io::stdout().write_all(VERSION_TEXT).is_err() || io::stdout().lock().flush().is_err() {
-            return EXIT_WRITE_ERROR;
-        }
-        return EXIT_OK;
+        return if io::stdout().write_all(VERSION_TEXT).is_err() || io::stdout().lock().flush().is_err() { EXIT_WRITE_ERROR } else { EXIT_OK };
     }
-
     match execute_transfer(&opts, custom_seed) {
         Ok(()) => EXIT_OK,
-        Err(err) => {
-            emit_error(opts.silent, opts.show_error, err);
-            err.code
-        }
+        Err(err) => { emit_error(opts.silent, opts.show_error, err); err.code }
     }
 }
 
@@ -689,20 +712,17 @@ fn serve_http_redirect(
     srv1: std::net::TcpListener, srv2: std::net::TcpListener, p2: u16,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let (mut c1, _) = srv1.accept().ok()?;
-    let mut b1 = Vec::new();
-    let mut tmp = [0u8; 1024];
+    let (mut b1, mut tmp) = (Vec::new(), [0u8; 1024]);
     loop {
         let n = c1.read(&mut tmp).ok()?;
         if n == 0 { break; }
-        let cl = if n > 1024 { 1024 } else { n };
-        b1.extend_from_bytes(&tmp[..cl]);
+        b1.extend_from_bytes(&tmp[..(if n > 1024 { 1024 } else { n })]);
         if let Some(end) = find_header_end(&b1) {
             if b1.len() >= end && b1.len() - end >= 11 { break; }
         }
     }
-    let loc = make_url(b"http://127.0.0.1:", p2, b"/final");
     let mut r1 = copy_slice(b"HTTP/1.1 302 Found\r\nLocation: ");
-    r1.extend_from_bytes(&loc);
+    r1.extend_from_bytes(&make_url(b"http://127.0.0.1:", p2, b"/final"));
     r1.extend_from_bytes(b"\r\nContent-Length: 0\r\n\r\n");
     c1.write_all(&r1).ok()?;
     drop(c1);
@@ -712,8 +732,7 @@ fn serve_http_redirect(
     loop {
         let n = c2.read(&mut tmp).ok()?;
         if n == 0 { break; }
-        let cl = if n > 1024 { 1024 } else { n };
-        b2.extend_from_bytes(&tmp[..cl]);
+        b2.extend_from_bytes(&tmp[..(if n > 1024 { 1024 } else { n })]);
         if find_header_end(&b2).is_some() { break; }
     }
     c2.write_all(
@@ -801,11 +820,9 @@ fn serve_tls13_three(
         tr.update(&ch_frag);
 
         let mut sh_exts = Vec::new();
-        sh_exts.extend_from_bytes(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]);
-        sh_exts.extend_from_bytes(&[0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]);
+        sh_exts.extend_from_bytes(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, 0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]);
         sh_exts.extend_from_bytes(&server_pub);
-        let mut sh_body = Vec::new();
-        sh_body.extend_from_bytes(&[0x03, 0x03]);
+        let mut sh_body = copy_slice(&[0x03, 0x03]);
         sh_body.extend_from_bytes(&server_random);
         sh_body.push(32);
         sh_body.extend_from_bytes(&session_id);
@@ -813,64 +830,50 @@ fn serve_tls13_three(
         sh_body.extend_from_bytes(&(sh_exts.len() as u16).to_be_bytes());
         sh_body.extend_from_bytes(&sh_exts);
         let sh_len = (sh_body.len() as u16).to_be_bytes();
-        let mut sh_hs = Vec::new();
-        sh_hs.extend_from_bytes(&[HS_SERVER_HELLO, 0x00, sh_len[0], sh_len[1]]);
+        let mut sh_hs = copy_slice(&[HS_SERVER_HELLO, 0x00, sh_len[0], sh_len[1]]);
         sh_hs.extend_from_bytes(&sh_body);
         tr.update(&sh_hs);
 
         let sh_rlen = (sh_hs.len() as u16).to_be_bytes();
-        let mut wire = Vec::new();
-        wire.extend_from_bytes(&[CONTENT_HANDSHAKE, 0x03, 0x03, sh_rlen[0], sh_rlen[1]]);
+        let mut wire = copy_slice(&[CONTENT_HANDSHAKE, 0x03, 0x03, sh_rlen[0], sh_rlen[1]]);
         wire.extend_from_bytes(&sh_hs);
         wire.extend_from_bytes(&[CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01]);
 
         let ch_sh_hash = tr.finalize();
         let early = hkdf_extract_sha256(&[], &[0u8; 32]);
-        let d_early = derive_secret_sha256(&early, b"derived", &sha256(b""))?;
-        let hs_sec = hkdf_extract_sha256(&d_early, &shared);
+        let hs_sec = hkdf_extract_sha256(&derive_secret_sha256(&early, b"derived", &sha256(b""))?, &shared);
         let c_hs = derive_secret_sha256(&hs_sec, b"c hs traffic", &ch_sh_hash)?;
         let s_hs = derive_secret_sha256(&hs_sec, b"s hs traffic", &ch_sh_hash)?;
         let mut s_hs_ciph = TrafficCipher::from_traffic_secret(&s_hs).ok()?;
 
         let ee_hs: [u8; 6] = [HS_ENCRYPTED_EXTENSIONS, 0, 0, 2, 0, 0];
         let clen = (leaf_der.len() as u16).to_be_bytes();
-        let mut cert_entry = Vec::new();
-        cert_entry.extend_from_bytes(&[0x00, clen[0], clen[1]]);
+        let mut cert_entry = copy_slice(&[0x00, clen[0], clen[1]]);
         cert_entry.extend_from_bytes(leaf_der);
         cert_entry.extend_from_bytes(&[0x00, 0x00]);
         let elen = (cert_entry.len() as u16).to_be_bytes();
-        let mut cert_body = Vec::new();
-        cert_body.extend_from_bytes(&[0x00, 0x00, elen[0], elen[1]]);
+        let mut cert_body = copy_slice(&[0x00, 0x00, elen[0], elen[1]]);
         cert_body.extend_from_bytes(&cert_entry);
         let cblen = (cert_body.len() as u16).to_be_bytes();
-        let mut cert_hs = Vec::new();
-        cert_hs.extend_from_bytes(&[HS_CERTIFICATE, 0x00, cblen[0], cblen[1]]);
+        let mut cert_hs = copy_slice(&[HS_CERTIFICATE, 0x00, cblen[0], cblen[1]]);
         cert_hs.extend_from_bytes(&cert_body);
 
-        let mut cv_body = Vec::new();
-        cv_body.extend_from_bytes(&[0x04, 0x03]);
+        let mut cv_body = copy_slice(&[0x04, 0x03]);
         cv_body.extend_from_bytes(&(cv_sig.len() as u16).to_be_bytes());
         cv_body.extend_from_bytes(cv_sig);
         let cvlen = (cv_body.len() as u16).to_be_bytes();
-        let mut cv_hs = Vec::new();
-        cv_hs.extend_from_bytes(&[HS_CERTIFICATE_VERIFY, 0x00, cvlen[0], cvlen[1]]);
+        let mut cv_hs = copy_slice(&[HS_CERTIFICATE_VERIFY, 0x00, cvlen[0], cvlen[1]]);
         cv_hs.extend_from_bytes(&cv_body);
 
-        tr.update(&ee_hs);
-        tr.update(&cert_hs);
-        tr.update(&cv_hs);
-        let sfin_key = hkdf_expand_label_32(&s_hs, b"finished", &[])?;
-        let sfin_mac = hmac_sha256(&sfin_key, &tr.finalize());
-        let mut sfin_hs = Vec::new();
-        sfin_hs.extend_from_bytes(&[HS_FINISHED, 0, 0, 32]);
+        tr.update(&ee_hs); tr.update(&cert_hs); tr.update(&cv_hs);
+        let sfin_mac = hmac_sha256(&hkdf_expand_label_32(&s_hs, b"finished", &[])?, &tr.finalize());
+        let mut sfin_hs = copy_slice(&[HS_FINISHED, 0, 0, 32]);
         sfin_hs.extend_from_bytes(&sfin_mac);
         tr.update(&sfin_hs);
 
         let mut f_pt = Vec::new();
-        f_pt.extend_from_bytes(&ee_hs);
-        f_pt.extend_from_bytes(&cert_hs);
-        f_pt.extend_from_bytes(&cv_hs);
-        f_pt.extend_from_bytes(&sfin_hs);
+        f_pt.extend_from_bytes(&ee_hs); f_pt.extend_from_bytes(&cert_hs);
+        f_pt.extend_from_bytes(&cv_hs); f_pt.extend_from_bytes(&sfin_hs);
         wire.extend_from_bytes(&s_hs_ciph.seal_record(CONTENT_HANDSHAKE, &f_pt).ok()?);
         sock.write_all(&wire).ok()?;
 
@@ -943,17 +946,12 @@ aoQbzhW6UVGTwGE=\n-----END CERTIFICATE-----\n";
     ];
 
     let pid = format_u64_decimal(std::process::id() as u64);
-    let mut ca_path = copy_slice(b"/tmp/curdle-ca-");
-    ca_path.extend_from_bytes(&pid);
-    ca_path.extend_from_bytes(b".pem");
-    let mut out_path = copy_slice(b"/tmp/curdle-tls-out-");
-    out_path.extend_from_bytes(&pid);
-    out_path.extend_from_bytes(b".txt");
+    let (mut ca_path, mut out_path) = (copy_slice(b"/tmp/curdle-ca-"), copy_slice(b"/tmp/curdle-tls-out-"));
+    ca_path.extend_from_bytes(&pid); ca_path.extend_from_bytes(b".pem");
+    out_path.extend_from_bytes(&pid); out_path.extend_from_bytes(b".txt");
     fs::write(RefOsStr::from_bytes(&ca_path), &root_pem[..]).unwrap();
 
-    let mut client_random = [0u8; 32];
-    let mut session_id = [0u8; 32];
-    let mut server_random = [0u8; 32];
+    let (mut client_random, mut session_id, mut server_random) = ([0u8; 32], [0u8; 32], [0u8; 32]);
     let mut i: usize = 0;
     while i < 32 { client_random[i] = (i + 1) as u8; session_id[i] = (i + 33) as u8; server_random[i] = (i + 65) as u8; i += 1; }
     let client_priv: [u8; 32] = [
@@ -964,14 +962,12 @@ aoQbzhW6UVGTwGE=\n-----END CERTIFICATE-----\n";
         0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b, 0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80, 0x0e, 0xe6,
         0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd, 0x1c, 0x2f, 0x8b, 0x27, 0xff, 0x88, 0xe0, 0xeb,
     ];
-    let client_pub = x25519_base(&client_priv);
-    let server_pub = x25519_base(&server_priv);
+    let (client_pub, server_pub) = (x25519_base(&client_priv), x25519_base(&server_priv));
     let shared = x25519_dh(&server_priv, &client_pub).unwrap();
 
     let tls_srv = TcpListener::bind("127.0.0.1:0").unwrap();
     let tls_port = tls_srv.local_addr().unwrap().port();
-    let ca_for_cli = copy_slice(&ca_path);
-    let out_for_cli = copy_slice(&out_path);
+    let (ca_for_cli, out_for_cli) = (copy_slice(&ca_path), copy_slice(&out_path));
 
     let (srv_ok, (rc_ok, rc_exp, rc_k)) = std::thread::join(
         move || serve_tls13_three(tls_srv, server_random, session_id, server_pub, shared, &leaf_der, &cv_sig),
@@ -979,7 +975,10 @@ aoQbzhW6UVGTwGE=\n-----END CERTIFICATE-----\n";
             let url = make_url(b"https://127.0.0.1:", tls_port, b"/secure");
             let seed_valid = TlsSeed { client_random, session_id, ephemeral_secret: client_priv, now_unix: 1_798_761_600 };
             let seed_expired = TlsSeed { client_random, session_id, ephemeral_secret: client_priv, now_unix: 1_700_000_000 };
-            let argv1 = make_argv(&[b"curdle", b"-s", b"--cacert", &ca_for_cli, b"-o", &out_for_cli, &url]);
+            let argv1 = make_argv(&[
+                b"curdle", b"-s", b"--cacert", &ca_for_cli, b"-o", &out_for_cli,
+                b"-w", b"%{http_code} %{size_download}\n", &url,
+            ]);
             let r1 = run_cli_with_seed(&argv1, Some(seed_valid));
             let r2 = run_cli_with_seed(&argv1, Some(seed_expired));
             let argv3 = make_argv(&[b"curdle", b"-sk", b"-o", &out_for_cli, &url]);

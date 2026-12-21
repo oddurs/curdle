@@ -1,5 +1,6 @@
 from Prim.Native.Nat use ℕ
-from std.Bool use true
+from native.Bool use leb
+from std.Bool use true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Path use ◌≡◌
 
@@ -9,3 +10,12 @@ pub from Rattle.curdle_spec.specs.BytePredicates use
 
 pub no_crlf_singleton : (b : ℕ) → is_no_crlf_byte b ≡ true → no_crlf [ b ] ≡ true
 no_crlf_singleton _ hb = grind hb
+
+-- Incremental HTTP/1.1 chunked-transfer cursor advancement is transitive within buffer capacity.
+pub chunk_cursor_trans :
+    (c0 c1 c2 cap : ℕ)
+    → leb c0 c1 ≡ true
+    → leb c1 c2 ≡ true
+    → leb c2 cap ≡ true
+    → (leb c0 c2 && leb c2 cap) ≡ true
+chunk_cursor_trans _ _ _ _ h01 h12 h2c = grind (h01, h12, h2c)

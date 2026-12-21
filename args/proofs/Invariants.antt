@@ -1,9 +1,10 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
 from Rattle.curdle_args.crate.given use
-    find_eq-given, parse_args-given, validate_method-given
+    find_close_brace-given, find_eq-given, format_write_out-given, parse_args-given,
+    push_padded_u64-given, validate_method-given
 from Rattle.curdle_spec.specs.BytePredicates use no_crlf
 from native.List use length
 from std.Bool use true
@@ -41,4 +42,26 @@ parse_args = record {
       × (now.alen ≡ length now.arg.now)
       × (now.pos ≤ now.alen);
   cluster-measure = λ now. now.alen - now.pos;
+}
+
+abbrev pub push_padded_u64 {𝓁} : push_padded_u64-given {𝓁, _}
+push_padded_u64 = record {
+  pad = λ _. ⊤;
+  pad-measure = λ now. now.pad;
+}
+
+abbrev pub find_close_brace {𝓁} : find_close_brace-given {𝓁, _}
+find_close_brace = record {
+  brace = λ now.
+      (now.start ≤ now.i)
+      × (now.i ≤ length now.bytes.now);
+  brace-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub format_write_out {𝓁} : format_write_out-given {𝓁, _}
+format_write_out = record {
+  fmt = λ now.
+      (now.len ≡ length now.template.now)
+      × (now.i ≤ now.len);
+  fmt-measure = λ now. now.len - now.i;
 }
