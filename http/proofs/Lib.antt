@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.curdle_http.specs use no_crlf_append, no_crlf_singleton
+from native.List use elements, length, lengths, take
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+pub take_all : (xs : List ℕ) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take_all [] zero _ = refl
+take_all [] (suc _) _ = refl
+take_all (_ ∷ _) zero h = absurd (omega only h)
+take_all (x ∷ xs) (suc n) h = ap (λ rest. x ∷ rest) (take_all xs n (omega only h))
+
+pub ruleset default_tactic =
+    (auto, with_elements, elements, lengths, append-nil, append_assoc, take_next, take_all,
+      no_crlf_append, no_crlf_singleton)

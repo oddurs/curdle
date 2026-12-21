@@ -1,0 +1,174 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.curdle_http.crate.given use
+    append_extra_headers-given, append_usize_decimal-given, count_framing_headers-given,
+    decode_chunked-given, eq_ignore_ascii_case-given, find_byte-given, find_crlf-given,
+    find_header_end-given, get_header-given, has_crlf-given, is_valid_header_value-given,
+    is_valid_request_target-given, is_valid_token-given, parse_chunk_header-given,
+    parse_extra_headers-given, parse_header_block-given, parse_trailers-given,
+    parse_u64_decimal-given, resolve_content_length-given, trim_ows-given
+from Rattle.curdle_spec.specs.BytePredicates use no_crlf
+from native.List use length, take
+from std.Bool use true
+from std.Path use ◌≡◌
+
+abbrev pub has_crlf {𝓁} : has_crlf-given {𝓁, _}
+has_crlf = record {
+  scan = λ now. now.i ≤ length now.bytes.now;
+  scan-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub eq_ignore_ascii_case {𝓁} : eq_ignore_ascii_case-given {𝓁, _}
+eq_ignore_ascii_case = record {
+  scan = λ now.
+      (now.i ≤ length now.a.now)
+      × (length now.a.now ≡ length now.b.now);
+  scan-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub is_valid_token {𝓁} : is_valid_token-given {𝓁, _}
+is_valid_token = record {
+  scan = λ now.
+      (1 ≤ length now.bytes.now)
+      × (now.i ≤ length now.bytes.now)
+      × (no_crlf (take now.i now.bytes.now) ≡ true);
+  scan-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub is_valid_header_value {𝓁} : is_valid_header_value-given {𝓁, _}
+is_valid_header_value = record {
+  scan = λ now.
+      (now.i ≤ length now.bytes.now)
+      × (no_crlf (take now.i now.bytes.now) ≡ true);
+  scan-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub is_valid_request_target {𝓁} : is_valid_request_target-given {𝓁, _}
+is_valid_request_target = record {
+  scan = λ now.
+      (1 ≤ length now.bytes.now)
+      × (now.i ≤ length now.bytes.now)
+      × (no_crlf (take now.i now.bytes.now) ≡ true);
+  scan-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub find_byte {𝓁} : find_byte-given {𝓁, _}
+find_byte = record {
+  scan = λ now. now.i ≤ length now.bytes.now;
+  scan-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub trim_ows {𝓁} : trim_ows-given {𝓁, _}
+trim_ows = record {
+  lead = λ now. now.start ≤ length now.bytes.now;
+  lead-measure = λ now. length now.bytes - now.start;
+  trail = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now);
+  trail-measure = λ now. now.end - now.start;
+}
+
+abbrev pub get_header {𝓁} : get_header-given {𝓁, _}
+get_header = record {
+  scan = λ now. now.i ≤ length now.headers.now;
+  scan-measure = λ now. length now.headers - now.i;
+}
+
+abbrev pub parse_extra_headers {𝓁} : parse_extra_headers-given {𝓁, _}
+parse_extra_headers = record {
+  scan = λ now. now.i ≤ length now.raw_headers.now;
+  scan-measure = λ now. length now.raw_headers - now.i;
+}
+
+abbrev pub append_usize_decimal {𝓁} : append_usize_decimal-given {𝓁, _}
+append_usize_decimal = record {
+  digits = λ now.
+      (now.count ≤ 20)
+      × (length now.digits ≡ 20)
+      × (length now.args.out.old ≤ length now.out.old);
+  digits-measure = λ now. 20 - now.count;
+}
+
+abbrev pub append_extra_headers {𝓁} : append_extra_headers-given {𝓁, _}
+append_extra_headers = record {
+  scan = λ now.
+      (now.i ≤ length now.extras.now)
+      × (length now.args.out.old ≤ length now.out.old);
+  scan-measure = λ now. length now.extras - now.i;
+}
+
+abbrev pub find_header_end {𝓁} : find_header_end-given {𝓁, _}
+find_header_end = record {
+  scan = λ now.
+      (now.i ≤ now.limit)
+      × (now.limit + 3 ≡ length now.buf.now);
+  scan-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub find_crlf {𝓁} : find_crlf-given {𝓁, _}
+find_crlf = record {
+  scan = λ now.
+      (now.start ≤ now.i)
+      × (now.i ≤ now.limit)
+      × (now.limit + 1 ≡ length now.buf.now);
+  scan-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub parse_header_block {𝓁} : parse_header_block-given {𝓁, _}
+parse_header_block = record {
+  lines = λ now. now.pos ≤ length now.block.now;
+  lines-measure = λ now. length now.block - now.pos;
+}
+
+abbrev pub parse_u64_decimal {𝓁} : parse_u64_decimal-given {𝓁, _}
+parse_u64_decimal = record {
+  digits = λ now. now.i ≤ length now.bytes.now;
+  digits-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub count_framing_headers {𝓁} : count_framing_headers-given {𝓁, _}
+count_framing_headers = record {
+  scan = λ now.
+      (now.i ≤ length now.headers.now)
+      × (now.te_count ≤ now.i)
+      × (now.cl_count ≤ now.i);
+  scan-measure = λ now. length now.headers - now.i;
+}
+
+abbrev pub resolve_content_length {𝓁} : resolve_content_length-given {𝓁, _}
+resolve_content_length = record {
+  scan = λ now. now.i ≤ length now.headers.now;
+  scan-measure = λ now. length now.headers - now.i;
+}
+
+abbrev pub parse_chunk_header {𝓁} : parse_chunk_header-given {𝓁, _}
+parse_chunk_header = record {
+  hex = λ now.
+      (now.start ≤ now.pos)
+      × (now.pos ≤ length now.raw.now);
+  hex-measure = λ now. length now.raw - now.pos;
+  bws = λ now.
+      (now.start < now.pos)
+      × (now.pos ≤ length now.raw.now);
+  bws-measure = λ now. length now.raw - now.pos;
+  ext = λ now.
+      (now.start < now.pos)
+      × (now.pos ≤ length now.raw.now);
+  ext-measure = λ now. length now.raw - now.pos;
+}
+
+abbrev pub parse_trailers {𝓁} : parse_trailers-given {𝓁, _}
+parse_trailers = record {
+  trailers = λ now. now.pos ≤ length now.raw.now;
+  trailers-measure = λ now. length now.raw - now.pos;
+  line = λ now.
+      (now.pos ≤ now.k)
+      × (now.k ≤ length now.raw.now);
+  line-measure = λ now. length now.raw - now.k;
+}
+
+abbrev pub decode_chunked {𝓁} : decode_chunked-given {𝓁, _}
+decode_chunked = record {
+  chunks = λ now. now.pos ≤ length now.raw.now;
+  chunks-measure = λ now. length now.raw - now.pos;
+}
