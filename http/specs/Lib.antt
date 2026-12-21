@@ -1,0 +1,11 @@
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌
+
+pub from Rattle.curdle_spec.specs.BytePredicates use
+    ascii_lower_byte, ascii_lower_list, eq_ascii_ci, eq_ascii_ci_refl, is_no_crlf_byte, no_crlf,
+    no_crlf_append
+
+pub no_crlf_singleton : (b : ℕ) → is_no_crlf_byte b ≡ true → no_crlf [ b ] ≡ true
+no_crlf_singleton _ hb = grind hb
