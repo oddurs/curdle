@@ -4,7 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.curdle_http.crate.given use
     append_extra_headers-given, append_usize_decimal-given, count_framing_headers-given,
-    decode_chunked-given, eq_ignore_ascii_case-given, find_byte-given, find_crlf-given,
+    decode_chunked_from-given, eq_ignore_ascii_case-given, find_byte-given, find_crlf-given,
     find_header_end-given, get_header-given, has_crlf-given, is_valid_header_value-given,
     is_valid_request_target-given, is_valid_token-given, parse_chunk_header-given,
     parse_extra_headers-given, parse_header_block-given, parse_trailers-given,
@@ -159,16 +159,17 @@ parse_chunk_header = record {
 
 abbrev pub parse_trailers {𝓁} : parse_trailers-given {𝓁, _}
 parse_trailers = record {
-  trailers = λ now. now.pos ≤ length now.raw.now;
+  trailers = λ now. (now.args.pos ≤ now.pos) × (now.pos ≤ length now.raw.now);
   trailers-measure = λ now. length now.raw - now.pos;
   line = λ now.
-      (now.pos ≤ now.k)
+      (now.args.pos ≤ now.pos)
+      × (now.pos ≤ now.k)
       × (now.k ≤ length now.raw.now);
   line-measure = λ now. length now.raw - now.k;
 }
 
-abbrev pub decode_chunked {𝓁} : decode_chunked-given {𝓁, _}
-decode_chunked = record {
-  chunks = λ now. now.pos ≤ length now.raw.now;
+abbrev pub decode_chunked_from {𝓁} : decode_chunked_from-given {𝓁, _}
+decode_chunked_from = record {
+  chunks = λ now. (now.start ≤ now.pos) × (now.pos ≤ length now.raw.now);
   chunks-measure = λ now. length now.raw - now.pos;
 }

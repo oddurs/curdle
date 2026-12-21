@@ -21,11 +21,7 @@ impl HashAlg {
     pub fn digest_len(self) -> usize
         ensures { (result ≡ 32) ⊎ (result ≡ 48) ⊎ (result ≡ 64) }
     {
-        match self {
-            HashAlg::Sha256 => 32,
-            HashAlg::Sha384 => 48,
-            HashAlg::Sha512 => 64,
-        }
+        match self { HashAlg::Sha256 => 32, HashAlg::Sha384 => 48, HashAlg::Sha512 => 64 }
     }
 }
 
@@ -41,36 +37,25 @@ pub fn trim_leading_zeros(bytes: &[u8]) -> &[u8]
     ensures { length result.now ≤ length bytes.now }
 {
     let mut i: usize = 0;
-    'skip: while i < bytes.len() && bytes[i] == 0 {
-        i += 1;
-    }
+    'skip: while i < bytes.len() && bytes[i] == 0 { i += 1; }
     &bytes[i..bytes.len()]
 }
 
 pub fn ct_eq_slice(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    if a.len() != b.len() { return false; }
     let n = a.len();
     let mut diff: u8 = 0;
     let mut i: usize = 0;
-    'eqs: while i < n {
-        diff |= a[i] ^ b[i];
-        i += 1;
-    }
+    'eqs: while i < n { diff |= a[i] ^ b[i]; i += 1; }
     diff == 0
 }
 
-// ============================================================================
-// 4096-bit (64 x u64) modular arithmetic for RSA-1024..4096 verification
-// ============================================================================
+// 4096-bit (64 x u64) Montgomery modular arithmetic for RSA-1024..4096 verification
 
 fn is_zero_64(a: &[u64; 64]) -> bool {
     let mut i: usize = 0;
     'chk: while i < 64 {
-        if a[i] != 0 {
-            return false;
-        }
+        if a[i] != 0 { return false; }
         i += 1;
     }
     true
@@ -80,57 +65,30 @@ fn cmp_64(a: &[u64; 64], b: &[u64; 64]) -> i8 {
     let mut rem: usize = 64;
     'scan: while rem > 0 {
         rem -= 1;
-        if a[rem] < b[rem] {
-            return -1;
-        }
-        if a[rem] > b[rem] {
-            return 1;
-        }
+        if a[rem] < b[rem] { return -1; }
+        if a[rem] > b[rem] { return 1; }
     }
     0
 }
 
-fn add_64(a: &[u64; 64], b: &[u64; 64]) -> ([u64; 64], u64) {
+fn sub_w64(a: &[u64; 64], b: &[u64; 64], w: usize) -> [u64; 64]
+    requires { (1 ≤ w) × (w ≤ 64) }
+{
     let mut out = [0u64; 64];
-    let mut carry: u128 = 0;
+    let mut borrow: u64 = 0;
     let mut i: usize = 0;
-    'limbs: while i < 64 {
-        let s = (a[i] as u128) + (b[i] as u128) + carry;
+    'limbs: while i < w {
+        let s = ((a[i] as u128) + TWO64_128) - ((b[i] as u128) + (borrow as u128));
         out[i] = (s & MASK64_128) as u64;
-        carry = s >> 64;
+        borrow = (1 - (s >> 64)) as u64;
         i += 1;
     }
-    (out, (carry & 1) as u64)
-}
-
-fn sub_64(a: &[u64; 64], b: &[u64; 64]) -> ([u64; 64], u64) {
-    let mut out = [0u64; 64];
-    let mut borrow: u128 = 0;
-    let mut i: usize = 0;
-    'limbs: while i < 64 {
-        let s = ((a[i] as u128) + TWO64_128) - ((b[i] as u128) + borrow);
-        out[i] = (s & MASK64_128) as u64;
-        borrow = 1 - (s >> 64);
-        i += 1;
-    }
-    (out, (borrow & 1) as u64)
-}
-
-fn mod_add_64(a: &[u64; 64], b: &[u64; 64], m: &[u64; 64]) -> [u64; 64] {
-    let (sum, carry) = add_64(a, b);
-    let (diff, borrow) = sub_64(&sum, m);
-    if carry == 1 || borrow == 0 {
-        diff
-    } else {
-        sum
-    }
+    out
 }
 
 fn from_be_64(bytes: &[u8]) -> Option<[u64; 64]> {
     let n = bytes.len();
-    if n > 512 {
-        return None;
-    }
+    if n > 512 { return None; }
     let mut out = [0u64; 64];
     let mut idx: usize = 0;
     'load: while idx < n {
@@ -162,32 +120,109 @@ fn to_be_64(val: &[u64; 64], out_len: usize) -> Option<Vec<u8>>
     Some(out)
 }
 
-fn mod_mul_64(a: &[u64; 64], b: &[u64; 64], m: &[u64; 64]) -> [u64; 64] {
-    let mut top_w: usize = 64;
-    'top_limb: while top_w > 0 && a[top_w - 1] == 0 {
-        top_w -= 1;
+/// Compute `-m0^{-1} mod 2^64` for an odd 64-bit modulus low limb via Newton-Raphson lifting.
+#[inline(always)]
+pub fn mont_inv64(m0: u64) -> u64 {
+    let mut inv: u64 = 1;
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    inv = inv.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(inv)));
+    0u64.wrapping_sub(inv)
+}
+
+fn mod_double_w64(a: &[u64; 64], m: &[u64; 64], w: usize) -> [u64; 64]
+    requires { (1 ≤ w) × (w ≤ 64) }
+{
+    let mut sum = [0u64; 64];
+    let mut carry: u64 = 0;
+    let mut i: usize = 0;
+    'dbl: while i < w {
+        let s = (a[i] as u128) + (a[i] as u128) + (carry as u128);
+        sum[i] = (s & MASK64_128) as u64;
+        carry = (s >> 64) as u64;
+        i += 1;
     }
-    let nbits = top_w * 64;
+    let mut diff = [0u64; 64];
+    let mut borrow: u64 = 0;
+    let mut j: usize = 0;
+    'sub: while j < w {
+        let s = ((sum[j] as u128) + TWO64_128) - ((m[j] as u128) + (borrow as u128));
+        diff[j] = (s & MASK64_128) as u64;
+        borrow = (1 - (s >> 64)) as u64;
+        j += 1;
+    }
+    if carry != 0 || borrow == 0 { diff } else { sum }
+}
+
+fn compute_r2_64(m: &[u64; 64], w: usize) -> [u64; 64]
+    requires { (1 ≤ w) × (w ≤ 64) }
+{
     let mut acc = [0u64; 64];
-    let mut step: usize = 0;
-    'bits: while step < nbits {
-        let bit_pos = (nbits - 1) - step;
-        let limb = bit_pos / 64;
-        let shift = (bit_pos % 64) as u32;
-        acc = mod_add_64(&acc, &acc, m);
-        if ((a[limb] >> shift) & 1) == 1 {
-            acc = mod_add_64(&acc, b, m);
-        }
-        step += 1;
+    acc[0] = 1;
+    let steps = w * 128;
+    let mut s: usize = 0;
+    'r2: while s < steps {
+        acc = mod_double_w64(&acc, m, w);
+        s += 1;
     }
     acc
 }
 
-fn mod_pow_be_64(base: &[u64; 64], exp_be: &[u8], m: &[u64; 64]) -> [u64; 64] {
+fn mont_mul_64(a: &[u64; 64], b: &[u64; 64], m: &[u64; 64], n0: u64, w: usize) -> [u64; 64]
+    requires { (1 ≤ w) × (w ≤ 64) }
+{
+    let mut t = [0u64; 66];
+    let mut i: usize = 0;
+    'outer: while i < w {
+        let ai: u64 = a[i];
+        let mut c1: u64 = 0;
+        let mut j: usize = 0;
+        'mul: while j < w {
+            let prod = (t[j] as u128) + (ai as u128) * (b[j] as u128) + (c1 as u128);
+            t[j] = (prod & MASK64_128) as u64;
+            c1 = (prod >> 64) as u64;
+            j += 1;
+        }
+        let s1 = (t[w] as u128) + (c1 as u128);
+        t[w] = (s1 & MASK64_128) as u64;
+        t[w + 1] = t[w + 1].wrapping_add((s1 >> 64) as u64);
+
+        let q: u64 = t[0].wrapping_mul(n0);
+        let first = (t[0] as u128) + (q as u128) * (m[0] as u128);
+        let mut c2: u64 = (first >> 64) as u64;
+        let mut k: usize = 1;
+        'red: while k < w {
+            let prod = (t[k] as u128) + (q as u128) * (m[k] as u128) + (c2 as u128);
+            t[k - 1] = (prod & MASK64_128) as u64;
+            c2 = (prod >> 64) as u64;
+            k += 1;
+        }
+        let s2 = (t[w] as u128) + (c2 as u128);
+        t[w - 1] = (s2 & MASK64_128) as u64;
+        t[w] = t[w + 1].wrapping_add((s2 >> 64) as u64);
+        t[w + 1] = 0;
+        i += 1;
+    }
+    let mut out = [0u64; 64];
+    let mut p: usize = 0;
+    'copy: while p < w { out[p] = t[p]; p += 1; }
+    if t[w] != 0 || cmp_64(&out, m) >= 0 { sub_w64(&out, m, w) } else { out }
+}
+
+fn mod_pow_be_64(base: &[u64; 64], exp_be: &[u8], m: &[u64; 64], w: usize) -> [u64; 64]
+    requires { (1 ≤ w) × (w ≤ 64) }
+{
     let exp = trim_leading_zeros(exp_be);
     let elen = exp.len();
-    let mut acc = [0u64; 64];
-    acc[0] = 1;
+    let n0 = mont_inv64(m[0]);
+    let r2 = compute_r2_64(m, w);
+    let mut one = [0u64; 64];
+    one[0] = 1;
+    let base_m = mont_mul_64(base, &r2, m, n0, w);
+    let mut acc_m = mont_mul_64(&one, &r2, m, n0, w);
     let mut started = false;
     let mut bi: usize = 0;
     'bytes: while bi < elen {
@@ -197,19 +232,17 @@ fn mod_pow_be_64(base: &[u64; 64], exp_be: &[u8], m: &[u64; 64]) -> [u64; 64] {
             let shift = (7 - bit) as u32;
             let bval = (byte >> shift) & 1;
             if started {
-                acc = mod_mul_64(&acc, &acc, m);
-                if bval == 1 {
-                    acc = mod_mul_64(&acc, base, m);
-                }
+                acc_m = mont_mul_64(&acc_m, &acc_m, m, n0, w);
+                if bval == 1 { acc_m = mont_mul_64(&acc_m, &base_m, m, n0, w); }
             } else if bval == 1 {
-                acc = *base;
+                acc_m = base_m;
                 started = true;
             }
             bit += 1;
         }
         bi += 1;
     }
-    acc
+    mont_mul_64(&acc_m, &one, m, n0, w)
 }
 
 /// Compute `sig^exp mod modulus` in big-endian bytes for RSA moduli in `1024..=4096` bits.
@@ -219,22 +252,14 @@ pub fn rsa_mod_pow_be(sig_be: &[u8], exp_be: &[u8], mod_be: &[u8]) -> Option<Vec
     let n_trim = trim_leading_zeros(mod_be);
     let e_trim = trim_leading_zeros(exp_be);
     let k = n_trim.len();
-    if k < 128 || k > 512 || sig_be.len() != k || e_trim.is_empty() {
-        return None;
-    }
-    // RSA modulus and public exponent must be odd, and exponent >= 3.
-    if (n_trim[k - 1] & 1) == 0 || (e_trim[e_trim.len() - 1] & 1) == 0 {
-        return None;
-    }
-    if e_trim.len() == 1 && e_trim[0] < 3 {
-        return None;
-    }
+    if k < 128 || k > 512 || sig_be.len() != k || e_trim.is_empty() { return None; }
+    if (n_trim[k - 1] & 1) == 0 || (e_trim[e_trim.len() - 1] & 1) == 0 { return None; }
+    if e_trim.len() == 1 && e_trim[0] < 3 { return None; }
     let Some(m) = from_be_64(n_trim) else { return None };
     let Some(s) = from_be_64(sig_be) else { return None };
-    if is_zero_64(&m) || cmp_64(&s, &m) >= 0 {
-        return None;
-    }
-    let r = mod_pow_be_64(&s, e_trim, &m);
+    if is_zero_64(&m) || cmp_64(&s, &m) >= 0 { return None; }
+    let w = (k + 7) / 8;
+    let r = mod_pow_be_64(&s, e_trim, &m, w);
     to_be_64(&r, k)
 }
 
@@ -398,49 +423,26 @@ pub fn verify_rsa_pss_digest(
     if full_em.len() < em_len || em_len > 512 {
         return false;
     }
-    if full_em.len() == em_len + 1 && full_em[0] != 0 {
-        return false;
-    }
-    if full_em.len() > em_len + 1 {
-        return false;
-    }
+    if full_em.len() == em_len + 1 && full_em[0] != 0 { return false; }
+    if full_em.len() > em_len + 1 { return false; }
     let offset = full_em.len() - em_len;
     let em_slice = &full_em[offset..full_em.len()];
-
-    // emLen >= hLen + sLen + 2 where sLen == hLen.
-    if em_len < hlen + hlen + 2 {
-        return false;
-    }
-    if em_slice[em_len - 1] != 0xbc {
-        return false;
-    }
+    if em_len < hlen + hlen + 2 || em_slice[em_len - 1] != 0xbc { return false; }
 
     let db_len = em_len - hlen - 1;
     let top_zero_bits = (8 * em_len) - em_bits;
-    if top_zero_bits >= 8 {
-        return false;
-    }
-    let top_mask: u8 = if top_zero_bits == 0 {
-        0xff
-    } else {
-        (0xffu16 >> (top_zero_bits as u32)) as u8
-    };
-    if (em_slice[0] & (!top_mask)) != 0 {
-        return false;
-    }
+    if top_zero_bits >= 8 { return false; }
+    let top_mask: u8 = if top_zero_bits == 0 { 0xff } else { (0xffu16 >> (top_zero_bits as u32)) as u8 };
+    if (em_slice[0] & (!top_mask)) != 0 { return false; }
 
     let h_slice = &em_slice[db_len..db_len + hlen];
-    let Some(db_mask) = mgf1(alg, h_slice, db_len) else {
-        return false;
-    };
+    let Some(db_mask) = mgf1(alg, h_slice, db_len) else { return false; };
 
     let mut db = Vec::new();
     let mut i: usize = 0;
     'unmask: while i < db_len {
         let mut b = em_slice[i] ^ db_mask[i];
-        if i == 0 {
-            b &= top_mask;
-        }
+        if i == 0 { b &= top_mask; }
         db.push(b);
         i += 1;
     }
@@ -448,67 +450,46 @@ pub fn verify_rsa_pss_digest(
     let zero_pad_len = db_len - hlen - 1;
     let mut z: usize = 0;
     'chk_zeros: while z < zero_pad_len {
-        if db[z] != 0 {
-            return false;
-        }
+        if db[z] != 0 { return false; }
         z += 1;
     }
-    if db[zero_pad_len] != 0x01 {
-        return false;
-    }
+    if db[zero_pad_len] != 0x01 { return false; }
     let salt = &db[zero_pad_len + 1..db_len];
 
     let zeros8 = [0u8; 8];
     let h_prime = match alg {
         HashAlg::Sha256 => {
             let mut st = Sha256::new();
-            st.update(&zeros8);
-            st.update(m_hash);
-            st.update(salt);
+            st.update(&zeros8); st.update(m_hash); st.update(salt);
             Vec::from(st.finalize())
         }
         HashAlg::Sha384 => {
             let mut st = Sha512::new_384();
-            st.update(&zeros8);
-            st.update(m_hash);
-            st.update(salt);
+            st.update(&zeros8); st.update(m_hash); st.update(salt);
             let full = st.finalize_64();
             Vec::from(&full[0..48])
         }
         HashAlg::Sha512 => {
             let mut st = Sha512::new_512();
-            st.update(&zeros8);
-            st.update(m_hash);
-            st.update(salt);
+            st.update(&zeros8); st.update(m_hash); st.update(salt);
             Vec::from(st.finalize_64())
         }
     };
-
     ct_eq_slice(&h_prime, h_slice)
 }
 
 /// RFC 8017 §8.1.2 / RFC 8446 §4.2.3 RSASSA-PSS verification over message bytes.
-pub fn verify_rsa_pss(
-    n_be: &[u8],
-    e_be: &[u8],
-    alg: HashAlg,
-    msg: &[u8],
-    sig_be: &[u8],
-) -> bool {
+pub fn verify_rsa_pss(n_be: &[u8], e_be: &[u8], alg: HashAlg, msg: &[u8], sig_be: &[u8]) -> bool {
     let m_hash = hash_message(alg, msg);
     verify_rsa_pss_digest(n_be, e_be, alg, &m_hash, sig_be)
 }
 
-// ============================================================================
-// 384-bit (6 x u64) modular & Jacobian curve arithmetic for NIST P-256 & P-384
-// ============================================================================
+// 384-bit (6 x u64) Montgomery & Shamir Jacobian arithmetic for NIST P-256 & P-384
 
 fn is_zero_6(a: &[u64; 6]) -> bool {
     let mut i: usize = 0;
     'chk: while i < 6 {
-        if a[i] != 0 {
-            return false;
-        }
+        if a[i] != 0 { return false; }
         i += 1;
     }
     true
@@ -518,12 +499,8 @@ fn cmp_6(a: &[u64; 6], b: &[u64; 6]) -> i8 {
     let mut rem: usize = 6;
     'scan: while rem > 0 {
         rem -= 1;
-        if a[rem] < b[rem] {
-            return -1;
-        }
-        if a[rem] > b[rem] {
-            return 1;
-        }
+        if a[rem] < b[rem] { return -1; }
+        if a[rem] > b[rem] { return 1; }
     }
     0
 }
@@ -614,47 +591,98 @@ fn reduce_once_6(a: &[u64; 6], m: &[u64; 6]) -> [u64; 6] {
     }
 }
 
-fn mod_mul_6(a: &[u64; 6], b: &[u64; 6], m: &[u64; 6], nbits: usize) -> [u64; 6]
-    requires { nbits ≤ 384 }
-{
-    let mut acc = [0u64; 6];
-    let mut step: usize = 0;
-    'bits: while step < nbits {
-        let bit_pos = (nbits - 1) - step;
-        let limb = bit_pos / 64;
-        let shift = (bit_pos % 64) as u32;
-        acc = mod_add_6(&acc, &acc, m);
-        if ((a[limb] >> shift) & 1) == 1 {
-            acc = mod_add_6(&acc, b, m);
-        }
-        step += 1;
-    }
-    acc
-}
-
-fn mod_pow_6(base: &[u64; 6], exp: &[u64; 6], m: &[u64; 6], nbits: usize) -> [u64; 6]
-    requires { nbits ≤ 384 }
+fn compute_r2_6(m: &[u64; 6], w: usize) -> [u64; 6]
+    requires { (1 ≤ w) × (w ≤ 6) }
 {
     let mut acc = [1u64, 0, 0, 0, 0, 0];
+    let steps = w * 128;
+    let mut s: usize = 0;
+    'r2: while s < steps {
+        acc = mod_add_6(&acc, &acc, m);
+        s += 1;
+    }
+    acc
+}
+
+fn mont_mul_6(a: &[u64; 6], b: &[u64; 6], m: &[u64; 6], n0: u64, w: usize) -> [u64; 6]
+    requires { (1 ≤ w) × (w ≤ 6) }
+{
+    let mut t = [0u64; 8];
+    let mut i: usize = 0;
+    'outer: while i < w {
+        let ai: u64 = a[i];
+        let mut c1: u64 = 0;
+        let mut j: usize = 0;
+        'mul: while j < w {
+            let prod = (t[j] as u128) + (ai as u128) * (b[j] as u128) + (c1 as u128);
+            t[j] = (prod & MASK64_128) as u64;
+            c1 = (prod >> 64) as u64;
+            j += 1;
+        }
+        let s1 = (t[w] as u128) + (c1 as u128);
+        t[w] = (s1 & MASK64_128) as u64;
+        t[w + 1] = t[w + 1].wrapping_add((s1 >> 64) as u64);
+
+        let q: u64 = t[0].wrapping_mul(n0);
+        let first = (t[0] as u128) + (q as u128) * (m[0] as u128);
+        let mut c2: u64 = (first >> 64) as u64;
+        let mut k: usize = 1;
+        'red: while k < w {
+            let prod = (t[k] as u128) + (q as u128) * (m[k] as u128) + (c2 as u128);
+            t[k - 1] = (prod & MASK64_128) as u64;
+            c2 = (prod >> 64) as u64;
+            k += 1;
+        }
+        let s2 = (t[w] as u128) + (c2 as u128);
+        t[w - 1] = (s2 & MASK64_128) as u64;
+        t[w] = t[w + 1].wrapping_add((s2 >> 64) as u64);
+        t[w + 1] = 0;
+        i += 1;
+    }
+    let mut out = [0u64; 6];
+    let mut p: usize = 0;
+    'copy: while p < w { out[p] = t[p]; p += 1; }
+    if t[w] != 0 || cmp_6(&out, m) >= 0 {
+        let mut diff = [0u64; 6];
+        let mut borrow: u64 = 0;
+        let mut q_idx: usize = 0;
+        'subw: while q_idx < w {
+            let s = ((out[q_idx] as u128) + TWO64_128) - ((m[q_idx] as u128) + (borrow as u128));
+            diff[q_idx] = (s & MASK64_128) as u64;
+            borrow = (1 - (s >> 64)) as u64;
+            q_idx += 1;
+        }
+        diff
+    } else {
+        out
+    }
+}
+
+fn mont_pow_6(
+    base_m: &[u64; 6], exp: &[u64; 6], m: &[u64; 6], n0: u64, one_m: &[u64; 6], w: usize, nbits: usize,
+) -> [u64; 6]
+    requires { (1 ≤ w) × (w ≤ 6) × (nbits ≤ 384) }
+{
+    let mut acc = *one_m;
     let mut step: usize = 0;
     'bits: while step < nbits {
         let bit_pos = (nbits - 1) - step;
         let limb = bit_pos / 64;
         let shift = (bit_pos % 64) as u32;
-        acc = mod_mul_6(&acc, &acc, m, nbits);
+        acc = mont_mul_6(&acc, &acc, m, n0, w);
         if ((exp[limb] >> shift) & 1) == 1 {
-            acc = mod_mul_6(&acc, base, m, nbits);
+            acc = mont_mul_6(&acc, base_m, m, n0, w);
         }
         step += 1;
     }
     acc
 }
 
-fn mod_inv_6(a: &[u64; 6], prime: &[u64; 6], nbits: usize) -> [u64; 6]
-    requires { nbits ≤ 384 }
+fn mont_inv_6(a_m: &[u64; 6], prime: &[u64; 6], n0: u64, one_m: &[u64; 6], w: usize, nbits: usize) -> [u64; 6]
+    requires { (1 ≤ w) × (w ≤ 6) × (nbits ≤ 384) }
 {
     let p_minus_2 = sub_2_6(prime);
-    mod_pow_6(a, &p_minus_2, prime, nbits)
+    mont_pow_6(a_m, &p_minus_2, prime, n0, one_m, w, nbits)
 }
 
 #[derive(Clone, Copy)]
@@ -664,118 +692,87 @@ fn jac_infinity() -> JacPoint {
     JacPoint { x: [0u64; 6], y: [0u64; 6], z: [0u64; 6], infinity: true }
 }
 
-fn jac_double(pt: JacPoint, p: &[u64; 6], nbits: usize) -> JacPoint
-    requires { nbits ≤ 384 }
+fn jac_double_m(pt: JacPoint, p: &[u64; 6], n0: u64, w: usize) -> JacPoint
+    requires { (1 ≤ w) × (w ≤ 6) }
 {
-    if pt.infinity || is_zero_6(&pt.y) || is_zero_6(&pt.z) {
-        return jac_infinity();
-    }
-    // Short Weierstrass curve with a = -3: M = 3*(X - Z^2)*(X + Z^2), S = 4*X*Y^2.
-    let z2 = mod_mul_6(&pt.z, &pt.z, p, nbits);
-    let x_minus_z2 = mod_sub_6(&pt.x, &z2, p);
-    let x_plus_z2 = mod_add_6(&pt.x, &z2, p);
-    let prod = mod_mul_6(&x_minus_z2, &x_plus_z2, p, nbits);
-    let two_prod = mod_add_6(&prod, &prod, p);
-    let m = mod_add_6(&two_prod, &prod, p);
-
-    let y2 = mod_mul_6(&pt.y, &pt.y, p, nbits);
-    let xy2 = mod_mul_6(&pt.x, &y2, p, nbits);
+    if pt.infinity || is_zero_6(&pt.y) || is_zero_6(&pt.z) { return jac_infinity(); }
+    let z2 = mont_mul_6(&pt.z, &pt.z, p, n0, w);
+    let prod = mont_mul_6(&mod_sub_6(&pt.x, &z2, p), &mod_add_6(&pt.x, &z2, p), p, n0, w);
+    let m = mod_add_6(&mod_add_6(&prod, &prod, p), &prod, p);
+    let y2 = mont_mul_6(&pt.y, &pt.y, p, n0, w);
+    let xy2 = mont_mul_6(&pt.x, &y2, p, n0, w);
     let two_xy2 = mod_add_6(&xy2, &xy2, p);
     let s = mod_add_6(&two_xy2, &two_xy2, p);
-
-    let m2 = mod_mul_6(&m, &m, p, nbits);
-    let two_s = mod_add_6(&s, &s, p);
-    let x3 = mod_sub_6(&m2, &two_s, p);
-
-    let y4 = mod_mul_6(&y2, &y2, p, nbits);
+    let x3 = mod_sub_6(&mont_mul_6(&m, &m, p, n0, w), &mod_add_6(&s, &s, p), p);
+    let y4 = mont_mul_6(&y2, &y2, p, n0, w);
     let two_y4 = mod_add_6(&y4, &y4, p);
     let four_y4 = mod_add_6(&two_y4, &two_y4, p);
-    let eight_y4 = mod_add_6(&four_y4, &four_y4, p);
-
-    let s_minus_x3 = mod_sub_6(&s, &x3, p);
-    let m_diff = mod_mul_6(&m, &s_minus_x3, p, nbits);
-    let y3 = mod_sub_6(&m_diff, &eight_y4, p);
-
-    let yz = mod_mul_6(&pt.y, &pt.z, p, nbits);
-    let z3 = mod_add_6(&yz, &yz, p);
-    JacPoint { x: x3, y: y3, z: z3, infinity: false }
+    let y3 = mod_sub_6(&mont_mul_6(&m, &mod_sub_6(&s, &x3, p), p, n0, w), &mod_add_6(&four_y4, &four_y4, p), p);
+    let yz = mont_mul_6(&pt.y, &pt.z, p, n0, w);
+    JacPoint { x: x3, y: y3, z: mod_add_6(&yz, &yz, p), infinity: false }
 }
 
-fn jac_add(p1: JacPoint, p2: JacPoint, p: &[u64; 6], nbits: usize) -> JacPoint
-    requires { nbits ≤ 384 }
+fn jac_add_m(p1: JacPoint, p2: JacPoint, p: &[u64; 6], n0: u64, w: usize) -> JacPoint
+    requires { (1 ≤ w) × (w ≤ 6) }
 {
-    if p1.infinity {
-        return p2;
-    }
-    if p2.infinity {
-        return p1;
-    }
-    let z1_sq = mod_mul_6(&p1.z, &p1.z, p, nbits);
-    let z2_sq = mod_mul_6(&p2.z, &p2.z, p, nbits);
-    let u1 = mod_mul_6(&p1.x, &z2_sq, p, nbits);
-    let u2 = mod_mul_6(&p2.x, &z1_sq, p, nbits);
-
-    let z1_cu = mod_mul_6(&z1_sq, &p1.z, p, nbits);
-    let z2_cu = mod_mul_6(&z2_sq, &p2.z, p, nbits);
-    let s1 = mod_mul_6(&p1.y, &z2_cu, p, nbits);
-    let s2 = mod_mul_6(&p2.y, &z1_cu, p, nbits);
-
+    if p1.infinity { return p2; }
+    if p2.infinity { return p1; }
+    let z1_sq = mont_mul_6(&p1.z, &p1.z, p, n0, w);
+    let z2_sq = mont_mul_6(&p2.z, &p2.z, p, n0, w);
+    let u1 = mont_mul_6(&p1.x, &z2_sq, p, n0, w);
+    let u2 = mont_mul_6(&p2.x, &z1_sq, p, n0, w);
+    let s1 = mont_mul_6(&p1.y, &mont_mul_6(&z2_sq, &p2.z, p, n0, w), p, n0, w);
+    let s2 = mont_mul_6(&p2.y, &mont_mul_6(&z1_sq, &p1.z, p, n0, w), p, n0, w);
     if cmp_6(&u1, &u2) == 0 {
-        if cmp_6(&s1, &s2) == 0 {
-            return jac_double(p1, p, nbits);
-        } else {
-            return jac_infinity();
-        }
+        return if cmp_6(&s1, &s2) == 0 { jac_double_m(p1, p, n0, w) } else { jac_infinity() };
     }
-
     let h = mod_sub_6(&u2, &u1, p);
     let r = mod_sub_6(&s2, &s1, p);
-    let h2 = mod_mul_6(&h, &h, p, nbits);
-    let h3 = mod_mul_6(&h2, &h, p, nbits);
-    let u1_h2 = mod_mul_6(&u1, &h2, p, nbits);
-
-    let r2 = mod_mul_6(&r, &r, p, nbits);
-    let two_u1_h2 = mod_add_6(&u1_h2, &u1_h2, p);
-    let x3 = mod_sub_6(&mod_sub_6(&r2, &h3, p), &two_u1_h2, p);
-
-    let u1_h2_minus_x3 = mod_sub_6(&u1_h2, &x3, p);
-    let r_diff = mod_mul_6(&r, &u1_h2_minus_x3, p, nbits);
-    let s1_h3 = mod_mul_6(&s1, &h3, p, nbits);
-    let y3 = mod_sub_6(&r_diff, &s1_h3, p);
-
-    let z1_z2 = mod_mul_6(&p1.z, &p2.z, p, nbits);
-    let z3 = mod_mul_6(&z1_z2, &h, p, nbits);
+    let h2 = mont_mul_6(&h, &h, p, n0, w);
+    let h3 = mont_mul_6(&h2, &h, p, n0, w);
+    let u1_h2 = mont_mul_6(&u1, &h2, p, n0, w);
+    let x3 = mod_sub_6(&mod_sub_6(&mont_mul_6(&r, &r, p, n0, w), &h3, p), &mod_add_6(&u1_h2, &u1_h2, p), p);
+    let y3 = mod_sub_6(&mont_mul_6(&r, &mod_sub_6(&u1_h2, &x3, p), p, n0, w), &mont_mul_6(&s1, &h3, p, n0, w), p);
+    let z3 = mont_mul_6(&mont_mul_6(&p1.z, &p2.z, p, n0, w), &h, p, n0, w);
     JacPoint { x: x3, y: y3, z: z3, infinity: false }
 }
 
-fn jac_mul(pt: JacPoint, scalar: &[u64; 6], p: &[u64; 6], nbits: usize) -> JacPoint
-    requires { nbits ≤ 384 }
+/// Shamir simultaneous double-scalar multiplication `u1 * G + u2 * Q` in Montgomery Jacobian coordinates.
+fn jac_shamir_mul(
+    g_m: JacPoint, u1: &[u64; 6], q_m: JacPoint, u2: &[u64; 6],
+    p: &[u64; 6], n0: u64, w: usize, nbits: usize,
+) -> JacPoint
+    requires { (1 ≤ w) × (w ≤ 6) × (nbits ≤ 384) }
 {
+    let g_plus_q = jac_add_m(g_m, q_m, p, n0, w);
     let mut acc = jac_infinity();
     let mut step: usize = 0;
     'bits: while step < nbits {
         let bit_pos = (nbits - 1) - step;
         let limb = bit_pos / 64;
         let shift = (bit_pos % 64) as u32;
-        acc = jac_double(acc, p, nbits);
-        if ((scalar[limb] >> shift) & 1) == 1 {
-            acc = jac_add(acc, pt, p, nbits);
+        acc = jac_double_m(acc, p, n0, w);
+        let b1 = (u1[limb] >> shift) & 1;
+        let b2 = (u2[limb] >> shift) & 1;
+        if b1 == 1 && b2 == 1 {
+            acc = jac_add_m(acc, g_plus_q, p, n0, w);
+        } else if b1 == 1 {
+            acc = jac_add_m(acc, g_m, p, n0, w);
+        } else if b2 == 1 {
+            acc = jac_add_m(acc, q_m, p, n0, w);
         }
         step += 1;
     }
     acc
 }
 
-fn is_on_curve_a_neg3(x: &[u64; 6], y: &[u64; 6], b: &[u64; 6], p: &[u64; 6], nbits: usize) -> bool
-    requires { nbits ≤ 384 }
+fn is_on_curve_a_neg3_m(xm: &[u64; 6], ym: &[u64; 6], bm: &[u64; 6], p: &[u64; 6], n0: u64, w: usize) -> bool
+    requires { (1 ≤ w) × (w ≤ 6) }
 {
-    let y2 = mod_mul_6(y, y, p, nbits);
-    let x2 = mod_mul_6(x, x, p, nbits);
-    let x3 = mod_mul_6(&x2, x, p, nbits);
-    let two_x = mod_add_6(x, x, p);
-    let three_x = mod_add_6(&two_x, x, p);
-    let rhs = mod_add_6(&mod_sub_6(&x3, &three_x, p), b, p);
-    cmp_6(&y2, &rhs) == 0
+    let y2 = mont_mul_6(ym, ym, p, n0, w);
+    let x3 = mont_mul_6(&mont_mul_6(xm, xm, p, n0, w), xm, p, n0, w);
+    let three_x = mod_add_6(&mod_add_6(xm, xm, p), xm, p);
+    cmp_6(&y2, &mod_add_6(&mod_sub_6(&x3, &three_x, p), bm, p)) == 0
 }
 
 /// Parse an ASN.1 DER `Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }` into `(r_be, s_be)`.
@@ -854,23 +851,26 @@ const P384_GY: [u64; 6] = [
 ];
 
 fn verify_ecdsa_core(
-    coord_bytes: usize, nbits: usize,
+    coord_bytes: usize, w: usize, nbits: usize,
     p: &[u64; 6], n: &[u64; 6], b: &[u64; 6], gx: &[u64; 6], gy: &[u64; 6],
     pub_sec1: &[u8], digest: &[u8], r_be: &[u8], s_be: &[u8],
 ) -> bool
-    requires { (coord_bytes ≤ 48) × (nbits ≤ 384) }
+    requires { (coord_bytes ≤ 48) × (1 ≤ w) × (w ≤ 6) × (nbits ≤ 384) }
 {
-    if pub_sec1.len() != 1 + coord_bytes * 2 || pub_sec1[0] != 0x04 {
-        return false;
-    }
-    if digest.len() < coord_bytes {
+    if pub_sec1.len() != 1 + coord_bytes * 2 || pub_sec1[0] != 0x04 || digest.len() < coord_bytes {
         return false;
     }
     let Some(qx) = from_be_6(&pub_sec1[1..1 + coord_bytes]) else { return false };
     let Some(qy) = from_be_6(&pub_sec1[1 + coord_bytes..1 + coord_bytes * 2]) else { return false };
-    if cmp_6(&qx, p) >= 0 || cmp_6(&qy, p) >= 0 || !is_on_curve_a_neg3(&qx, &qy, b, p, nbits) {
-        return false;
-    }
+    if cmp_6(&qx, p) >= 0 || cmp_6(&qy, p) >= 0 { return false; }
+
+    let one = [1u64, 0, 0, 0, 0, 0];
+    let p_n0 = mont_inv64(p[0]);
+    let p_r2 = compute_r2_6(p, w);
+    let qx_m = mont_mul_6(&qx, &p_r2, p, p_n0, w);
+    let qy_m = mont_mul_6(&qy, &p_r2, p, p_n0, w);
+    let b_m = mont_mul_6(b, &p_r2, p, p_n0, w);
+    if !is_on_curve_a_neg3_m(&qx_m, &qy_m, &b_m, p, p_n0, w) { return false; }
 
     let r_trim = trim_leading_zeros(r_be);
     let s_trim = trim_leading_zeros(s_be);
@@ -879,31 +879,30 @@ fn verify_ecdsa_core(
     }
     let Some(r) = from_be_6(r_trim) else { return false };
     let Some(s) = from_be_6(s_trim) else { return false };
-    if is_zero_6(&r) || is_zero_6(&s) || cmp_6(&r, n) >= 0 || cmp_6(&s, n) >= 0 {
-        return false;
-    }
+    if is_zero_6(&r) || is_zero_6(&s) || cmp_6(&r, n) >= 0 || cmp_6(&s, n) >= 0 { return false; }
 
     let Some(z_raw) = from_be_6(&digest[0..coord_bytes]) else { return false };
     let z = reduce_once_6(&z_raw, n);
 
-    let w = mod_inv_6(&s, n, nbits);
-    let u1 = mod_mul_6(&z, &w, n, nbits);
-    let u2 = mod_mul_6(&r, &w, n, nbits);
+    let n_n0 = mont_inv64(n[0]);
+    let n_r2 = compute_r2_6(n, w);
+    let n_one_m = mont_mul_6(&one, &n_r2, n, n_n0, w);
+    let s_m = mont_mul_6(&s, &n_r2, n, n_n0, w);
+    let w_m = mont_inv_6(&s_m, n, n_n0, &n_one_m, w, nbits);
+    let u1 = mont_mul_6(&z, &w_m, n, n_n0, w);
+    let u2 = mont_mul_6(&r, &w_m, n, n_n0, w);
 
-    let one = [1u64, 0, 0, 0, 0, 0];
-    let g_pt = JacPoint { x: *gx, y: *gy, z: one, infinity: false };
-    let q_pt = JacPoint { x: qx, y: qy, z: one, infinity: false };
+    let p_one_m = mont_mul_6(&one, &p_r2, p, p_n0, w);
+    let g_m = JacPoint { x: mont_mul_6(gx, &p_r2, p, p_n0, w), y: mont_mul_6(gy, &p_r2, p, p_n0, w), z: p_one_m, infinity: false };
+    let q_m = JacPoint { x: qx_m, y: qy_m, z: p_one_m, infinity: false };
 
-    let p1 = jac_mul(g_pt, &u1, p, nbits);
-    let p2 = jac_mul(q_pt, &u2, p, nbits);
-    let sum = jac_add(p1, p2, p, nbits);
-    if sum.infinity || is_zero_6(&sum.z) {
-        return false;
-    }
+    let sum = jac_shamir_mul(g_m, &u1, q_m, &u2, p, p_n0, w, nbits);
+    if sum.infinity || is_zero_6(&sum.z) { return false; }
 
-    let z_inv = mod_inv_6(&sum.z, p, nbits);
-    let z_inv2 = mod_mul_6(&z_inv, &z_inv, p, nbits);
-    let rx = mod_mul_6(&sum.x, &z_inv2, p, nbits);
+    let z_inv_m = mont_inv_6(&sum.z, p, p_n0, &p_one_m, w, nbits);
+    let z_inv2_m = mont_mul_6(&z_inv_m, &z_inv_m, p, p_n0, w);
+    let rx_m = mont_mul_6(&sum.x, &z_inv2_m, p, p_n0, w);
+    let rx = mont_mul_6(&rx_m, &one, p, p_n0, w);
     let v = reduce_once_6(&rx, n);
     cmp_6(&v, &r) == 0
 }
@@ -912,14 +911,14 @@ fn verify_ecdsa_core(
 pub fn verify_ecdsa_p256_der(pub_sec1: &[u8], alg: HashAlg, msg: &[u8], sig_der: &[u8]) -> bool {
     let Some((r_be, s_be)) = parse_ecdsa_der_sig(sig_der) else { return false };
     let digest = hash_message(alg, msg);
-    verify_ecdsa_core(32, 256, &P256_P, &P256_N, &P256_B, &P256_GX, &P256_GY, pub_sec1, &digest, &r_be, &s_be)
+    verify_ecdsa_core(32, 4, 256, &P256_P, &P256_N, &P256_B, &P256_GX, &P256_GY, pub_sec1, &digest, &r_be, &s_be)
 }
 
 /// FIPS 186-5 ECDSA verification on NIST P-384 (`secp384r1`) over a DER-encoded signature.
 pub fn verify_ecdsa_p384_der(pub_sec1: &[u8], alg: HashAlg, msg: &[u8], sig_der: &[u8]) -> bool {
     let Some((r_be, s_be)) = parse_ecdsa_der_sig(sig_der) else { return false };
     let digest = hash_message(alg, msg);
-    verify_ecdsa_core(48, 384, &P384_P, &P384_N, &P384_B, &P384_GX, &P384_GY, pub_sec1, &digest, &r_be, &s_be)
+    verify_ecdsa_core(48, 6, 384, &P384_P, &P384_N, &P384_B, &P384_GX, &P384_GY, pub_sec1, &digest, &r_be, &s_be)
 }
 
 #[test]
@@ -927,9 +926,11 @@ pub fn verify_ecdsa_p384_der(pub_sec1: &[u8], alg: HashAlg, msg: &[u8], sig_der:
 fn test_rsa_and_ecdsa_openssl_vectors() {
     let msg = b"TLS 1.3 CertificateVerify test vector";
 
-    // 1. Basepoints lie on P-256 and P-384.
-    assert!(is_on_curve_a_neg3(&P256_GX, &P256_GY, &P256_B, &P256_P, 256));
-    assert!(is_on_curve_a_neg3(&P384_GX, &P384_GY, &P384_B, &P384_P, 384));
+    // 1. Montgomery word-inverse identity (`m0 * (-m0^{-1}) == -1 mod 2^64`).
+    assert!(P256_P[0].wrapping_mul(mont_inv64(P256_P[0])) == u64::MAX);
+    assert!(P256_N[0].wrapping_mul(mont_inv64(P256_N[0])) == u64::MAX);
+    assert!(P384_P[0].wrapping_mul(mont_inv64(P384_P[0])) == u64::MAX);
+    assert!(P384_N[0].wrapping_mul(mont_inv64(P384_N[0])) == u64::MAX);
 
     // 2. OpenSSL RSA-2048 PKCS#1 v1.5 and RSASSA-PSS SHA-256 signatures.
     let rsa_mod: [u8; 256] = [

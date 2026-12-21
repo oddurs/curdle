@@ -749,7 +749,7 @@ fn parse_trailers(raw: &[u8], mut pos: usize) -> TrailerStep
     requires { pos ≤ length raw.now }
     ensures {
         elim result [
-          | types.TrailerDone end ↦ end ≤ length raw.now
+          | types.TrailerDone end ↦ (pos ≤ end) × (end ≤ length raw.now)
           | types.TrailerIncomplete ↦ ⊤
           | types.TrailerInvalid ↦ ⊤
         ]
@@ -786,33 +786,32 @@ fn parse_trailers(raw: &[u8], mut pos: usize) -> TrailerStep
     TrailerStep::TrailerIncomplete
 }
 
-pub fn decode_chunked(raw: &[u8]) -> Result<ChunkStep, HttpError>
+/// Advance an incremental HTTP/1.1 chunked decoder from `start`, appending complete chunk
+/// payloads to `out` in `O(N)` single-pass time and returning `(complete, next_cursor)`.
+pub fn decode_chunked_from(
+    raw: &[u8],
+    start: usize,
+    out: &mut Vec<u8>,
+) -> Result<(bool, usize), HttpError>
+    requires { start ≤ length raw.now }
     ensures {
         elim result [
-          | Ok step ↦
-              elim step [
-                | types.Complete _ consumed ↦ consumed ≤ length raw.now
-                | types.NeedMore ↦ ⊤
-              ]
+          | Ok pair ↦ (start ≤ pair.1) × (pair.1 ≤ length raw.now)
           | Err _ ↦ ⊤
         ]
     }
 {
-    let mut body: Vec<u8> = Vec::new();
-    let mut pos: usize = 0;
+    let mut pos: usize = start;
     'chunks: while pos < raw.len() {
         let (chunk_size, data_start) = match parse_chunk_header(raw, pos) {
             SizeStep::HeaderReady(sz, next) => (sz, next),
-            SizeStep::HeaderIncomplete => return Ok(ChunkStep::NeedMore),
+            SizeStep::HeaderIncomplete => return Ok((false, pos)),
             SizeStep::HeaderInvalid => return Err(HttpError::MalformedChunk),
         };
         if chunk_size == 0 {
             return match parse_trailers(raw, data_start) {
-                TrailerStep::TrailerDone(end) => Ok(ChunkStep::Complete {
-                    body,
-                    consumed: end,
-                }),
-                TrailerStep::TrailerIncomplete => Ok(ChunkStep::NeedMore),
+                TrailerStep::TrailerDone(end) => Ok((true, end)),
+                TrailerStep::TrailerIncomplete => Ok((false, pos)),
                 TrailerStep::TrailerInvalid => Err(HttpError::MalformedChunk),
             };
         }
@@ -826,51 +825,48 @@ pub fn decode_chunked(raw: &[u8]) -> Result<ChunkStep, HttpError>
             if raw.len() == data_end + 1 && raw[data_end] != b'\r' {
                 return Err(HttpError::MalformedChunk);
             }
-            return Ok(ChunkStep::NeedMore);
+            return Ok((false, pos));
         }
         if raw[data_end] != b'\r' || raw[data_end + 1] != b'\n' {
             return Err(HttpError::MalformedChunk);
         }
-        body.extend_from_bytes(&raw[data_start..data_end]);
+        out.extend_from_bytes(&raw[data_start..data_end]);
         pos = after_crlf;
     }
-    Ok(ChunkStep::NeedMore)
+    Ok((false, pos))
+}
+
+pub fn decode_chunked(raw: &[u8]) -> Result<ChunkStep, HttpError>
+    ensures {
+        elim result [
+          | Ok step ↦
+              elim step [
+                | types.Complete _ consumed ↦ consumed ≤ length raw.now
+                | types.NeedMore ↦ ⊤
+              ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut body: Vec<u8> = Vec::new();
+    let (done, consumed) = decode_chunked_from(raw, 0, &mut body)?;
+    if done { Ok(ChunkStep::Complete { body, consumed }) } else { Ok(ChunkStep::NeedMore) }
 }
 
 #[test]
 #[partial]
 fn test_tokens_targets_and_header_lines() {
-    assert!(is_valid_token(b"GET"));
-    assert!(is_valid_token(b"X-Custom_Header!#$%&'*+-.^`|~09azAZ"));
-    assert!(!is_valid_token(b""));
-    assert!(!is_valid_token(b"Bad Token"));
-    assert!(!is_valid_token(b"Bad:Token"));
-    assert!(!is_valid_token(b"GET\r\n"));
-
-    assert!(is_valid_header_value(b""));
-    assert!(is_valid_header_value(b"text/plain;\tcharset=utf-8"));
-    assert!(is_valid_header_value(&[0x80, 0xff, b'a']));
-    assert!(!is_valid_header_value(b"evil\rvalue"));
-    assert!(!is_valid_header_value(b"evil\nvalue"));
-    assert!(!is_valid_header_value(b"evil\0value"));
-    assert!(!is_valid_header_value(&[0x7f]));
-
-    assert!(is_valid_request_target(b"/"));
-    assert!(is_valid_request_target(b"/api/v1/items?page=2&q=a%20b"));
-    assert!(!is_valid_request_target(b""));
-    assert!(!is_valid_request_target(b"http://example.com/"));
-    assert!(!is_valid_request_target(b"/path with space"));
-    assert!(!is_valid_request_target(b"/path\r\nEvil:1"));
-    assert!(!is_valid_request_target(&[b'/', 0x7f]));
+    assert!(is_valid_token(b"GET") && is_valid_token(b"X-Custom_Header!#$%&'*+-.^`|~09azAZ"));
+    assert!(!is_valid_token(b"") && !is_valid_token(b"Bad Token") && !is_valid_token(b"Bad:Token") && !is_valid_token(b"GET\r\n"));
+    assert!(is_valid_header_value(b"") && is_valid_header_value(b"text/plain;\tcharset=utf-8") && is_valid_header_value(&[0x80, 0xff, b'a']));
+    assert!(!is_valid_header_value(b"evil\rvalue") && !is_valid_header_value(b"evil\nvalue") && !is_valid_header_value(b"evil\0value") && !is_valid_header_value(&[0x7f]));
+    assert!(is_valid_request_target(b"/") && is_valid_request_target(b"/api/v1/items?page=2&q=a%20b"));
+    assert!(!is_valid_request_target(b"") && !is_valid_request_target(b"http://example.com/") && !is_valid_request_target(b"/path with space") && !is_valid_request_target(b"/path\r\nEvil:1") && !is_valid_request_target(&[b'/', 0x7f]));
 
     let hdr = split_header_line(b"Content-Type:  \t application/json \t ").unwrap();
-    assert!(hdr.name.as_slice() == b"Content-Type");
-    assert!(hdr.value.as_slice() == b"application/json");
-
+    assert!(hdr.name.as_slice() == b"Content-Type" && hdr.value.as_slice() == b"application/json");
     let empty_val = split_header_line(b"X-Empty:   ").unwrap();
-    assert!(empty_val.name.as_slice() == b"X-Empty");
-    assert!(empty_val.value.as_slice() == b"");
-
+    assert!(empty_val.name.as_slice() == b"X-Empty" && empty_val.value.as_slice() == b"");
     assert!(split_header_line(b"NoColonLine").err() == Some(HttpError::MalformedHeaderLine));
     assert!(split_header_line(b"Bad Name: val").err() == Some(HttpError::InvalidToken));
     assert!(split_header_line(b"X-Evil: a\r\nInjected: b").err() == Some(HttpError::CrlfInjection));
@@ -987,5 +983,10 @@ fn test_redirects_and_chunked_decoder() {
     assert!(decode_chunked(b"10000000000000000\r\n").err() == Some(HttpError::MalformedChunk));
     assert!(decode_chunked(b"ffffffffffffffff\r\n").err() == Some(HttpError::MalformedChunk));
     assert!(decode_chunked(b"4\r\nWikiXX0\r\n\r\n").err() == Some(HttpError::MalformedChunk));
+    let mut inc_out: Vec<u8> = Vec::new();
+    let (d1, c1) = decode_chunked_from(&stream[..18], 0, &mut inc_out).unwrap();
+    assert!(!d1 && c1 == 15 && inc_out.as_slice() == b"Wiki");
+    let (d2, c2) = decode_chunked_from(stream, c1, &mut inc_out).unwrap();
+    assert!(d2 && c2 == stream.len() - 4 && inc_out.as_slice() == b"Wikipedia in chunks");
     assert!(decode_chunked(b"0\r\nBadTrailer\r\n\r\n").err() == Some(HttpError::MalformedChunk));
 }

@@ -80,7 +80,7 @@ source_files() {
        -o -name '*.md' -o -name '*.yml' -o -name '*.json' -o -name '*.bazel' \
        -o -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' \
        -o -name 'commit-msg' -o -name 'pre-commit' -o -name 'pre-push' \
-       -o -name 'task' -o -name 'agent' -o -name 'setup' \) \
+       -o -name 'task' -o -name 'agent' -o -name 'setup' -o -name 'bench' \) \
     2>/dev/null | sort
   for top in README.md AGENTS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md \
              LICENSE MODULE.bazel .gitignore .gitattributes .editorconfig .bazelrc .bazelignore .bazelversion; do
@@ -251,9 +251,9 @@ run_bazel() {
     repo_cache="${HOME}/.cache/bazel/_bazel_${user_name}/cache/repos/v1"
     disk_cache="${TMPDIR:-/tmp}/curdle-bazel-disk-cache"
     mkdir -p "$disk_cache"
-    set -- --local_resources=memory=16384 --disk_cache="$disk_cache" "$@"
+    set -- --jobs=2 --local_resources=memory=16384 --disk_cache="$disk_cache" "$@"
     tmp_avail_kb=$(df -Pk "$disk_cache" 2>/dev/null | awk 'NR==2 {print $4}')
-    if [ -n "$tmp_avail_kb" ] && [ "$tmp_avail_kb" -lt 6291456 ]; then
+    if [ -n "$tmp_avail_kb" ] && [ "$tmp_avail_kb" -lt 12582912 ]; then
       set -- --noremote_upload_local_results "$@"
     fi
     if [ -d "$repo_cache" ]; then
@@ -288,6 +288,12 @@ cmd_build() {
   fi
 }
 
+cmd_bench() {
+  say "==> bench"
+  cmd_build
+  python3 "$ROOT/scripts/bench" "$ROOT/bazel-bin/cli/curdle"
+}
+
 cmd_check() {
   cmd_fmt_check
   cmd_lint
@@ -303,9 +309,10 @@ case "${1:-}" in
   lint:fast) cmd_lint_fast ;;
   test)      cmd_test ;;
   build)     cmd_build ;;
+  bench)     cmd_bench ;;
   check)     cmd_check ;;
   *)
-    printf 'usage: %s {fmt|fmt:check|lint|test|build|check}\n' "$0" >&2
+    printf 'usage: %s {fmt|fmt:check|lint|test|build|bench|check}\n' "$0" >&2
     exit 2
     ;;
 esac

@@ -734,6 +734,17 @@ pub fn connect_authority(u: &ParsedUrl) -> Vec<u8>
     out
 }
 
+pub fn format_effective_url(u: &ParsedUrl) -> Vec<u8> {
+    let mut out = Vec::new();
+    match u.scheme {
+        Scheme::Http => out.extend_from_bytes(b"http://"),
+        Scheme::Https => out.extend_from_bytes(b"https://"),
+    }
+    out.extend_from_bytes(&host_header(u));
+    out.extend_from_bytes(&u.path_and_query);
+    out
+}
+
 #[inline]
 fn push_safe_filename_byte(v: &mut Vec<u8>, b: u8)
     requires { is_safe_filename_byte b ≡ true }

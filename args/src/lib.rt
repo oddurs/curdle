@@ -3,7 +3,7 @@
 
 //! Verified `curl`-compatible CLI flag and positional argument parser.
 
-use curdle_encoding::{parse_u32_decimal, parse_u64_decimal};
+use curdle_encoding::{format_u64_decimal, parse_u32_decimal, parse_u64_decimal};
 
 ghost { from Rattle.curdle_spec.specs.BytePredicates use is_no_crlf_byte, no_crlf };
 
@@ -38,6 +38,21 @@ pub struct CliOptions {
     pub connect_timeout_secs: Option<u64>,
     pub insecure: bool,
     pub cacert: Option<Vec<u8>>,
+    pub write_out: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Drop)]
+pub struct TransferMetrics {
+    pub http_code: u16,
+    pub num_redirects: u32,
+    pub size_download: u64,
+    pub size_header: u64,
+    pub time_connect_us: u64,
+    pub time_appconnect_us: u64,
+    pub time_starttransfer_us: u64,
+    pub time_total_us: u64,
+    pub url_effective: Vec<u8>,
+    pub scheme: Vec<u8>,
 }
 
 #[derive(Clone, Drop)]
@@ -196,6 +211,7 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
     let mut connect_timeout_secs: Option<u64> = None;
     let mut insecure = false;
     let mut cacert: Option<Vec<u8>> = None;
+    let mut write_out: Option<Vec<u8>> = None;
 
     let mut end_of_opts = false;
     let argc = argv.len();
@@ -291,6 +307,7 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                 || opt_name == b"--max-time"
                 || opt_name == b"--connect-timeout"
                 || opt_name == b"--cacert"
+                || opt_name == b"--write-out"
             {
                 let val: &[u8] = match inline_val {
                     Some(v) => v,
@@ -334,6 +351,8 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                         return Err(ArgError::InvalidNumber(copy_bytes(val)));
                     };
                     connect_timeout_secs = Some(n);
+                } else if opt_name == b"--write-out" {
+                    write_out = Some(copy_bytes(val));
                 } else {
                     cacert = Some(copy_bytes(val));
                 }
@@ -378,6 +397,7 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                 || ch == b'u'
                 || ch == b'A'
                 || ch == b'm'
+                || ch == b'w'
             {
                 let val: &[u8] = if pos < alen {
                     let rest = &arg[pos..];
@@ -404,6 +424,8 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                     user_auth = Some(copy_bytes(val));
                 } else if ch == b'A' {
                     user_agent = copy_bytes(val);
+                } else if ch == b'w' {
+                    write_out = Some(copy_bytes(val));
                 } else {
                     let Some(n) = parse_u64_decimal(val) else {
                         return Err(ArgError::InvalidNumber(copy_bytes(val)));
@@ -456,7 +478,121 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
         connect_timeout_secs,
         insecure,
         cacert,
+        write_out,
     })
+}
+
+fn push_padded_u64(out: &mut Vec<u8>, val: u64, width: usize) {
+    let digits = format_u64_decimal(val);
+    let mut pad = if width > digits.len() { width - digits.len() } else { 0 };
+    'pad: while pad > 0 {
+        out.push(b'0');
+        pad -= 1;
+    }
+    out.extend_from_bytes(&digits);
+}
+
+fn push_us_seconds(out: &mut Vec<u8>, us: u64) {
+    out.extend_from_bytes(&format_u64_decimal(us / 1_000_000));
+    out.push(b'.');
+    push_padded_u64(out, us % 1_000_000, 6);
+}
+
+fn push_speed_bps(out: &mut Vec<u8>, bytes: u64, us: u64) {
+    let denom: u128 = if us == 0 { 1 } else { us as u128 };
+    let milli_bps: u128 = ((bytes as u128) * 1_000_000_000u128) / denom;
+    let whole_128 = milli_bps / 1000;
+    let whole: u64 = if whole_128 > (u64::MAX as u128) { u64::MAX } else { whole_128 as u64 };
+    let frac: u64 = (milli_bps % 1000) as u64;
+    out.extend_from_bytes(&format_u64_decimal(whole));
+    out.push(b'.');
+    push_padded_u64(out, frac, 3);
+}
+
+fn find_close_brace(bytes: &[u8], start: usize) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures { elim result [ Some idx ↦ (start ≤ idx) × (idx < length bytes.now) | None ↦ ⊤ ] }
+{
+    let mut i: usize = start;
+    'brace: while i < bytes.len() {
+        if bytes[i] == b'}' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Format a `curl`-compatible `-w` / `--write-out` template over completed transfer telemetry.
+pub fn format_write_out(template: &[u8], m: &TransferMetrics) -> Vec<u8> {
+    let mut out = Vec::new();
+    let len = template.len();
+    let mut i: usize = 0;
+    'fmt: while i < len {
+        let b = template[i];
+        if b == b'\\' && i + 1 < len {
+            let nxt = template[i + 1];
+            if nxt == b'n' {
+                out.push(b'\n');
+            } else if nxt == b'r' {
+                out.push(b'\r');
+            } else if nxt == b't' {
+                out.push(b'\t');
+            } else if nxt == b'\\' {
+                out.push(b'\\');
+            } else {
+                out.push(b'\\');
+                out.push(nxt);
+            }
+            i += 2;
+        } else if b == b'%' && i + 1 < len {
+            let nxt = template[i + 1];
+            if nxt == b'%' {
+                out.push(b'%');
+                i += 2;
+            } else if nxt == b'{' {
+                if let Some(end) = find_close_brace(template, i + 2) {
+                    let key = &template[i + 2..end];
+                    if key == b"http_code" || key == b"response_code" {
+                        push_padded_u64(&mut out, m.http_code as u64, 3);
+                    } else if key == b"num_redirects" {
+                        out.extend_from_bytes(&format_u64_decimal(m.num_redirects as u64));
+                    } else if key == b"size_download" {
+                        out.extend_from_bytes(&format_u64_decimal(m.size_download));
+                    } else if key == b"size_header" {
+                        out.extend_from_bytes(&format_u64_decimal(m.size_header));
+                    } else if key == b"speed_download" {
+                        push_speed_bps(&mut out, m.size_download, m.time_total_us);
+                    } else if key == b"time_connect" {
+                        push_us_seconds(&mut out, m.time_connect_us);
+                    } else if key == b"time_appconnect" {
+                        push_us_seconds(&mut out, m.time_appconnect_us);
+                    } else if key == b"time_starttransfer" {
+                        push_us_seconds(&mut out, m.time_starttransfer_us);
+                    } else if key == b"time_total" {
+                        push_us_seconds(&mut out, m.time_total_us);
+                    } else if key == b"url_effective" {
+                        out.extend_from_bytes(&m.url_effective);
+                    } else if key == b"scheme" {
+                        out.extend_from_bytes(&m.scheme);
+                    } else {
+                        out.extend_from_bytes(&template[i..end + 1]);
+                    }
+                    i = end + 1;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            } else {
+                out.push(b'%');
+                i += 1;
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -519,6 +655,26 @@ fn test_clusters_defaults_and_data_join() {
     assert!(opts.cacert.as_deref() == Some(&b"/etc/ssl/ca.pem"[..]));
     assert!(opts.user_auth.as_deref() == Some(&b"bob:pw"[..]));
     assert!(matches!(opts.output, OutputTarget::RemoteName));
+
+    let w_argv = make_argv(&[b"curdle", b"-w", b"%{http_code} %{time_total}\\n", b"https://example.com"]);
+    let w_opts = parse_args(&w_argv).unwrap();
+    assert!(w_opts.write_out.as_deref() == Some(&b"%{http_code} %{time_total}\\n"[..]));
+    let rendered = format_write_out(
+        b"%{scheme} %{http_code} %{size_download} %{speed_download} %{time_connect} %{time_appconnect} %{time_total} %%\\n",
+        &TransferMetrics {
+            http_code: 200,
+            num_redirects: 1,
+            size_download: 2048,
+            size_header: 64,
+            time_connect_us: 420,
+            time_appconnect_us: 1850,
+            time_starttransfer_us: 2100,
+            time_total_us: 2000,
+            url_effective: copy_bytes(b"https://example.com/"),
+            scheme: copy_bytes(b"HTTPS"),
+        },
+    );
+    assert!(rendered.as_slice() == b"HTTPS 200 2048 1024000.000 0.000420 0.001850 0.002000 %\n");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌≤◌
 from native.List use length
 from std.List use List
 from std.Option use Option, none, some
@@ -20,3 +20,8 @@ Mgf1Post none _ = Unit {0}
 pub mod_pow_nonempty :
     (out : List ℕ) → ModPowBound (some out) → 1 ≤ length out
 mod_pow_nonempty _ h = omega h.0
+
+-- Any odd 64-bit Montgomery modulus low word (`m0 % 2 == 1`) is strictly non-zero.
+pub odd_word_nonzero :
+    (m0 : ℕ) → m0 % 2 ≡ 1 → 1 ≤ m0
+odd_word_nonzero _ h = omega h

@@ -154,16 +154,13 @@ impl TrafficCipher {
         let enc_len = payload.len() + 17;
         let len_be = (enc_len as u16).to_be_bytes();
         let aad: [u8; 5] = [CONTENT_APPLICATION_DATA, 0x03, 0x03, len_be[0], len_be[1]];
-        let mut inner = Vec::new();
-        inner.extend_from_bytes(payload);
-        inner.push(inner_type);
-        let nonce = tls13_record_nonce(&self.iv, self.seq);
-        let tag = seal_in_place(&self.key, &nonce, &aad, inner.as_mut_slice());
-        self.seq += 1;
-
         let mut rec = Vec::new();
         rec.extend_from_bytes(&aad);
-        rec.extend_from_bytes(&inner);
+        rec.extend_from_bytes(payload);
+        rec.push(inner_type);
+        let nonce = tls13_record_nonce(&self.iv, self.seq);
+        let tag = seal_in_place(&self.key, &nonce, &aad, &mut rec[5..]);
+        self.seq += 1;
         rec.extend_from_bytes(&tag);
         Ok(rec)
     }

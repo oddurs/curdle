@@ -1,1 +1,7 @@
-pub from Rattle.curdle_spec.specs.BytePredicates use is_no_crlf_byte, no_crlf
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use eqb
+from std.Bool use cond
+
+-- Telemetry throughput denominator clamps zero-microsecond durations to 1 us, ruling out division by zero.
+pub speed_denom_positive : (us : ℕ) → 1 ≤ cond (eqb us 0) 1 us
+speed_denom_positive _ = grind
