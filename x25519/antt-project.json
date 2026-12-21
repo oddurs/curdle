@@ -1,0 +1,10 @@
+{
+  "name": "curdle_x25519",
+  "src": "specs",
+  "mounts": {
+    "Rattle.curdle_x25519.specs": ".",
+    "std": "../.rattle/antt/lib",
+    "native": "../.rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

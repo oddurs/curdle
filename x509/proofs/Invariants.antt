@@ -3,14 +3,13 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.curdle_x509.crate.given use
-    check_dns_labels-given, extract_cn_from_name-given, find_line_end-given,
-    find_signing_anchor-given, find_signing_intermediate-given, has_byte-given, parse_ca_bundle-given,
+    check_dns_labels-given, expand_signing_intermediates-given, extract_cn_from_name-given,
+    find_line_end-given, find_signing_anchor-given, has_byte-given, parse_ca_bundle-given,
     parse_eku_ext-given, parse_extensions-given, parse_intermediates-given, parse_ipv4_octets-given,
     parse_ipv6_groups-given, parse_ipv6_octets-given, parse_pem_certificates-given,
     parse_san_ext-given, read_tlv-given, starts_with-given, trim_horiz_cr-given,
     verify_hostname-given, verify_server_cert_chain-given
 from native.List use length
-from std.Path use ◌≡◌
 
 abbrev pub read_tlv {𝓁} : read_tlv-given {𝓁, _}
 read_tlv = record {
@@ -158,22 +157,16 @@ parse_intermediates = record {
   chain-measure = λ now. length now.chain_der - now.i;
 }
 
-abbrev pub find_signing_intermediate {𝓁} : find_signing_intermediate-given {𝓁, _}
-find_signing_intermediate = record {
-  inters = λ now.
-      (length now.used.now ≡ length now.inters.now)
-      × (now.i ≤ length now.inters.now);
+abbrev pub expand_signing_intermediates {𝓁} : expand_signing_intermediates-given {𝓁, _}
+expand_signing_intermediates = record {
+  inters = λ now. now.i ≤ length now.inters.now;
   inters-measure = λ now. length now.inters - now.i;
 }
 
 abbrev pub verify_server_cert_chain {𝓁} : verify_server_cert_chain-given {𝓁, _}
 verify_server_cert_chain = record {
-  init_used = λ now.
-      (now.k ≤ length now.inters)
-      × (length now.used ≡ now.k);
+  init_used = λ now. now.k ≤ length now.inters;
   init_used-measure = λ now. length now.inters - now.k;
-  walk = λ now.
-      (now.hops ≤ 8)
-      × (length now.used ≡ length now.inters);
-  walk-measure = λ now. 8 - now.hops;
+  dfs = λ now. now.steps ≤ 64;
+  dfs-measure = λ now. 64 - now.steps;
 }

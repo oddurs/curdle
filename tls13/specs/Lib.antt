@@ -1,7 +1,9 @@
-from Prim.Native.Nat use ℕ, ◌+◌
+from Prim.Native.Nat use bit_xor, ℕ, ◌+◌
+from native.Bits use bit_xor_cancel_left
 from native.Bool use leb
 from std.Bool use Bool, true, ◌&&◌
-from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 -- RFC 8446 §5.1 maximum TLSPlaintext fragment length (2^14 bytes).
 abbrev pub valid_plaintext_len : ℕ → Bool
@@ -21,7 +23,30 @@ sealed_record_len pt_len = pt_len + 22
 abbrev pub seq_advanced : ℕ → ℕ → Type 0
 seq_advanced old_seq new_seq = new_seq ≡ old_seq + 1
 
+-- RFC 8446 §5.3 per-record AEAD nonce low 64-bit word (`iv_lo XOR seq`).
+abbrev pub record_nonce_lo : ℕ → ℕ → ℕ
+record_nonce_lo iv_lo seq = bit_xor iv_lo seq
+
 -- Any valid TLSPlaintext fragment seals into a valid TLSCiphertext fragment within RFC 8446 §5.2 bounds.
 pub sealed_fragment_within_bounds :
     (n : ℕ) → valid_plaintext_len n ≡ true → valid_ciphertext_len (n + 17) ≡ true
 sealed_fragment_within_bounds _ h = grind h
+
+-- TLS 1.3 per-record nonce derivation is injective in the 64-bit record sequence number.
+pub tls13_nonce_injective :
+    (iv_lo seq1 seq2 : ℕ)
+    → record_nonce_lo iv_lo seq1 ≡ record_nonce_lo iv_lo seq2
+    → seq1 ≡ seq2
+tls13_nonce_injective iv_lo seq1 seq2 h =
+    sym (bit_xor_cancel_left iv_lo seq1)
+    ∙ ap (bit_xor iv_lo) h
+    ∙ bit_xor_cancel_left iv_lo seq2
+
+-- Advancing the TLS 1.3 sequence counter guarantees a distinct AEAD nonce (ruling out nonce reuse).
+pub seq_advance_fresh_nonce :
+    (iv_lo old_seq new_seq : ℕ)
+    → seq_advanced old_seq new_seq
+    → record_nonce_lo iv_lo old_seq ≢ record_nonce_lo iv_lo new_seq
+seq_advance_fresh_nonce iv_lo old_seq new_seq hadv hcoll =
+    let eq_seq = tls13_nonce_injective iv_lo old_seq new_seq hcoll in
+    absurd (omega (hadv, eq_seq))

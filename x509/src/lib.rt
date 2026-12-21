@@ -86,20 +86,15 @@ pub fn read_tlv(buf: &[u8], pos: usize) -> Option<TlvSpan>
     }
 {
     if pos >= buf.len() || buf.len() - pos < 2 { return None; }
-    let tag = buf[pos];
-    let b1 = buf[pos + 1];
+    let (tag, b1) = (buf[pos], buf[pos + 1]);
     let (hdr, vlen): (usize, usize) = if b1 < 0x80 {
         (2, b1 as usize)
     } else {
         if b1 == 0x80 || b1 > 0x84 { return None; }
         let nbytes = (b1 - 0x80) as usize;
         if buf.len() - pos < 2 + nbytes || buf[pos + 2] == 0 { return None; }
-        let mut acc: usize = 0;
-        let mut i: usize = 0;
-        'len_bytes: while i < nbytes {
-            acc = (acc << 8) | (buf[pos + 2 + i] as usize);
-            i += 1;
-        }
+        let (mut acc, mut i): (usize, usize) = (0, 0);
+        'len_bytes: while i < nbytes { acc = (acc << 8) | (buf[pos + 2 + i] as usize); i += 1; }
         if acc < 0x80 { return None; }
         (2 + nbytes, acc)
     };
@@ -863,32 +858,36 @@ fn parse_intermediates(chain_der: &[Vec<u8>]) -> Result<Vec<ParsedCert>, X509Err
     Ok(out)
 }
 
-fn find_signing_intermediate(
-    curr: &ParsedCert, inters: &[ParsedCert], used: &[bool], sub_cas_below: u32, now_unix: u64,
-) -> Option<usize>
-    requires { length used.now ≡ length inters.now }
-    ensures { elim result [ Some idx ↦ idx < length inters.now | None ↦ ⊤ ] }
-{
+#[derive(Clone, Drop)]
+struct ChainFrame { cert: ParsedCert, hops: u32, used: Vec<bool> }
+
+fn expand_signing_intermediates(
+    frame: &ChainFrame, inters: &[ParsedCert], roots: &[ParsedCert], now_unix: u64, stack: &mut Vec<ChainFrame>,
+) -> bool {
+    if frame.hops >= 8 { return false; }
+    let next_hops = frame.hops + 1;
     let mut i: usize = 0;
     'inters: while i < inters.len() {
-        if !used[i] {
+        if i < frame.used.len() && !frame.used[i] {
             let ca = &inters[i];
-            if ca.is_ca
-                && ca_can_issue(ca, sub_cas_below)
+            if ca.is_ca && ca_can_issue(ca, frame.hops)
                 && check_validity_window(ca.not_before, ca.not_after, now_unix)
-                && curr.issuer_raw == ca.subject_raw
-                && verify_cert_signature(curr, &ca.public_key)
+                && frame.cert.issuer_raw == ca.subject_raw
+                && verify_cert_signature(&frame.cert, &ca.public_key)
             {
-                return Some(i);
+                if find_signing_anchor(ca, roots, now_unix, next_hops) { return true; }
+                let mut next_used = frame.used.clone();
+                if i < next_used.len() { next_used[i] = true; }
+                stack.push(ChainFrame { cert: ca.clone(), hops: next_hops, used: next_used });
             }
         }
         i += 1;
     }
-    None
+    false
 }
 
 /// Verify a TLS server's DER certificate chain (`chain_der[0]` = leaf) against `roots`, `host`,
-/// and `now_unix`, returning the verified leaf `PublicKey` for TLS 1.3 `CertificateVerify`.
+/// and `now_unix` with bounded backtracking DFS across cross-signed intermediates.
 pub fn verify_server_cert_chain(
     chain_der: &[Vec<u8>], roots: &[ParsedCert], host: &[u8], now_unix: u64,
 ) -> Result<PublicKey, X509Error>
@@ -912,18 +911,20 @@ pub fn verify_server_cert_chain(
     let mut k: usize = 0;
     'init_used: while k < inters.len() { used.push(false); k += 1; }
 
-    let mut curr = leaf;
-    let mut hops: u32 = 0;
-    'walk: while hops < 8 {
-        let Some(idx) = find_signing_intermediate(&curr, &inters, &used, hops, now_unix) else {
-            return Err(X509Error::UntrustedIssuer);
-        };
-        used[idx] = true;
-        curr = inters[idx].clone();
-        hops += 1;
-        if find_signing_anchor(&curr, roots, now_unix, hops) { return Ok(leaf_pk); }
+    let mut stack: Vec<ChainFrame> = Vec::new();
+    stack.push(ChainFrame { cert: leaf, hops: 0, used });
+    let mut steps: usize = 0;
+    'dfs: while steps < 64 {
+        if stack.is_empty() { return Err(X509Error::UntrustedIssuer); }
+        let top = stack.len() - 1;
+        let frame = stack[top].clone();
+        stack.truncate(top);
+        if expand_signing_intermediates(&frame, &inters, roots, now_unix, &mut stack) {
+            return Ok(leaf_pk);
+        }
+        steps += 1;
     }
-    Err(X509Error::ChainTooDeep)
+    if stack.is_empty() { Err(X509Error::UntrustedIssuer) } else { Err(X509Error::ChainTooDeep) }
 }
 
 #[test]
@@ -973,7 +974,14 @@ VeJQJhJTzm7KAqA=\n-----END CERTIFICATE-----\n";
     let mut only_leaf: Vec<Vec<u8>> = Vec::new();
     only_leaf.push(leaf_der[0].clone());
     assert!(verify_server_cert_chain(&only_leaf, &roots, b"example.com", now_ok) == Err(X509Error::UntrustedIssuer));
-
+    let (mut cross_chain, mut dead_inter) = (Vec::new(), inter_der[0].clone());
+    assert!(dead_inter.len() > 10);
+    let dlast = dead_inter.len() - 1;
+    dead_inter[dlast] ^= 0x01;
+    cross_chain.push(leaf_der[0].clone());
+    cross_chain.push(dead_inter);
+    cross_chain.push(inter_der[0].clone());
+    assert!(verify_server_cert_chain(&cross_chain, &roots, b"example.com", now_ok).is_ok());
     let handshake_hash = curdle_sha2::sha256(b"handshake");
     let mut cv_msg: Vec<u8> = Vec::from([0x20u8; 64]);
     cv_msg.extend_from_bytes(b"TLS 1.3, server CertificateVerify\x00");
@@ -983,9 +991,7 @@ VeJQJhJTzm7KAqA=\n-----END CERTIFICATE-----\n";
         0x23, 0xc7, 0xb4, 0x38, 0x02, 0x20, 0x38, 0x47, 0xb0, 0xc0, 0x0c, 0x0c, 0x0b, 0x1a, 0x3e, 0x45, 0x43, 0x75, 0xa3, 0x14, 0x05, 0x20, 0x34, 0xa3, 0xee, 0x86, 0xef, 0x44, 0x6c, 0x3d, 0x6e, 0x8c, 0x7c, 0x41, 0x14, 0xf7, 0x4b, 0x61,
     ];
     assert!(verify_tls13_signature(&leaf_pk, 0x0403, &cv_msg, &cv_sig));
-    assert!(!verify_tls13_signature(&leaf_pk, 0x0503, &cv_msg, &cv_sig));
-    assert!(!verify_tls13_signature(&leaf_pk, 0x0401, &cv_msg, &cv_sig));
-
+    assert!(!verify_tls13_signature(&leaf_pk, 0x0503, &cv_msg, &cv_sig) && !verify_tls13_signature(&leaf_pk, 0x0401, &cv_msg, &cv_sig));
     let v6 = parse_ipv6_octets(b"2001:db8::1").unwrap();
     assert!(v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 && v6[14] == 0 && v6[15] == 1);
 }

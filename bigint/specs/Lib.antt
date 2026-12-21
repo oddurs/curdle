@@ -1,14 +1,22 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use List, None, Option, Some, length, ⊤, ◌≡◌
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 abbrev pub ToBePost : Option (List ℕ) → ℕ → Type 0
-ToBePost (Some out) out_len = (length out ≡ out_len) × (out_len ≤ 512)
-ToBePost None out_len = 512 < out_len
+ToBePost (some out) out_len = (length out ≡ out_len) × (out_len ≤ 512)
+ToBePost none out_len = 512 < out_len
 
 abbrev pub ModPowBound : Option (List ℕ) → Type 0
-ModPowBound (Some out) = (128 ≤ length out) × (length out ≤ 512)
-ModPowBound None = ⊤
+ModPowBound (some out) = (128 ≤ length out) × (length out ≤ 512)
+ModPowBound none = Unit {0}
 
 abbrev pub Mgf1Post : Option (List ℕ) → ℕ → Type 0
-Mgf1Post (Some out) mask_len = (length out ≡ mask_len) × (mask_len ≤ 512)
-Mgf1Post None _ = ⊤
+Mgf1Post (some out) mask_len = (length out ≡ mask_len) × (mask_len ≤ 512)
+Mgf1Post none _ = Unit {0}
+
+-- Every successful RSA modular exponentiation buffer has at least 128 bytes (1024 bits).
+pub mod_pow_nonempty :
+    (out : List ℕ) → ModPowBound (some out) → 1 ≤ length out
+mod_pow_nonempty _ h = omega h.0

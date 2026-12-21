@@ -1,7 +1,8 @@
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use bit_xor_cancel_right
 from native.List use drop, get_or, length, take
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Path use ◌≡◌
+from std.Path use ap, ◌∙◌, ◌≡◌
 
 abbrev pub u32_add : ℕ → ℕ → ℕ
 u32_add a b = (a + b) % 2 ^ 32
@@ -141,3 +142,18 @@ LimbsValid st =
     (st.h0 < 2 ^ 44) × (st.h1 < 2 ^ 44) × (st.h2 ≤ 2 ^ 42)
     × (st.r0 < 2 ^ 44) × (st.r1 < 2 ^ 44) × (st.r2 < 2 ^ 40)
     × (st.s1 ≡ st.r1 * 20) × (st.s2 ≡ st.r2 * 20) × (st.pad < 2 ^ 128)
+
+-- Applying RFC 8439 ChaCha20 XOR encryption and decryption under identical `(key, counter, nonce)`
+-- recovers every byte of the original plaintext `pt`.
+pub chacha20_xor_roundtrip :
+    (key : List ℕ) → (counter : ℕ) → (nonce pt ct dec : List ℕ)
+    → IsChaCha20Xor key counter nonce pt ct
+    → IsChaCha20Xor key counter nonce ct dec
+    → (length dec ≡ length pt)
+      × ((i : ℕ) → i < length pt → get_or dec i 0 ≡ get_or pt i 0)
+chacha20_xor_roundtrip key counter nonce pt ct dec h1 h2 =
+    (h2.0 ∙ h1.0, λ i hi.
+      let hct : i < length ct = rw h1.0 hi in
+      h2.1 i hct
+      ∙ ap (λ x. bit_xor x (keystream_byte key counter nonce i)) (h1.1 i hi)
+      ∙ bit_xor_cancel_right (get_or pt i 0) (keystream_byte key counter nonce i))

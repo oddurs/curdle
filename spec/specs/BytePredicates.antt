@@ -40,6 +40,17 @@ pub eq_ascii_ci_refl : (xs : List ℕ) → eq_ascii_ci xs xs ≡ true
 eq_ascii_ci_refl [] = refl
 eq_ascii_ci_refl (x ∷ xs) = grind (eq_ascii_ci_refl xs)
 
+-- ASCII lowercasing is idempotent (`to_lower(to_lower(b)) == to_lower(b)`).
+pub ascii_lower_idempotent : (b : ℕ) → ascii_lower_byte (ascii_lower_byte b) ≡ ascii_lower_byte b
+ascii_lower_idempotent _ = grind
+
+-- Case-insensitive ASCII comparison is symmetric.
+pub eq_ascii_ci_sym : (xs ys : List ℕ) → eq_ascii_ci xs ys ≡ eq_ascii_ci ys xs
+eq_ascii_ci_sym [] [] = refl
+eq_ascii_ci_sym [] (_ ∷ _) = refl
+eq_ascii_ci_sym (_ ∷ _) [] = refl
+eq_ascii_ci_sym (x ∷ xs) (y ∷ ys) = grind (eq_ascii_ci_sym xs ys)
+
 -- Concatenating two CRLF-free byte lists produces a CRLF-free byte list.
 pub no_crlf_append : (xs ys : List ℕ) → no_crlf xs ≡ true → no_crlf ys ≡ true → no_crlf (xs ++ ys) ≡ true
 no_crlf_append [] _ _ hy = hy
