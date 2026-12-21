@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 80" width="64" height="80" role="img" aria-label="Glass of milk mark for curdle">
+  <style>
+    :root {
+      --glass-well: #F2EEE5;
+      --glass-sham: #E6E0D3;
+      --milk-top: #F5F0E3;
+      --cream-band: #ECE5D3;
+      --milk-body: #FCFBF7;
+      --ink: #181715;
+      --subtle-ink: #6E675C;
+      --shine: #FFFFFF;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --glass-well: #23211E;
+        --glass-sham: #2D2A26;
+        --milk-top: #EAE3D2;
+        --cream-band: #DDD4BF;
+        --milk-body: #F5F1E7;
+        --ink: #F2EFE8;
+        --subtle-ink: #7A7265;
+        --shine: #FFFFFF;
+      }
+    }
+  </style>
+
+  <!-- Tumbler interior and heavy glass base -->
+  <path d="M 3 11 A 29 7.5 0 0 1 61 11 L 54.5 68 A 22.5 6.2 0 0 1 9.5 68 Z" fill="var(--glass-well)"/>
+  <path d="M 10.5 59.5 A 21.5 5.6 0 0 0 53.5 59.5 L 54.5 68 A 22.5 6.2 0 0 1 9.5 68 Z" fill="var(--glass-sham)"/>
+
+  <!-- Lower milk column -->
+  <path d="M 8.1 36.2 L 10.8 59.5 A 21.2 5.4 0 0 0 53.2 59.5 L 55.9 36.2 C 49.5 34.8 42.5 38.0 34.5 36.3 C 26.5 34.5 17.5 38.2 8.1 36.2 Z" fill="var(--milk-body)"/>
+
+  <!-- Settled upper cream band (curdle horizon) -->
+  <path d="M 6.8 24.5 L 8.1 36.2 C 17.5 38.2 26.5 34.5 34.5 36.3 C 42.5 38.0 49.5 34.8 55.9 36.2 L 57.2 24.5 Z" fill="var(--cream-band)"/>
+
+  <!-- Cream separation line and subtle curd flecks -->
+  <path d="M 8.3 36.2 C 17.5 38.2 26.5 34.5 34.5 36.3 C 42.5 38.0 49.5 34.8 55.7 36.2" fill="none" stroke="var(--subtle-ink)" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M 16.5 31.4 Q 20.8 32.3 25.0 31.1" fill="none" stroke="var(--subtle-ink)" stroke-width="1.05" stroke-linecap="round"/>
+  <path d="M 39.5 32.5 Q 43.2 33.3 47.2 32.2" fill="none" stroke="var(--subtle-ink)" stroke-width="1.05" stroke-linecap="round"/>
+
+  <!-- Milk surface meniscus -->
+  <ellipse cx="32" cy="24.5" rx="25.2" ry="6.3" fill="var(--milk-top)" stroke="var(--ink)" stroke-width="1.5"/>
+  <path d="M 14.0 26.3 A 21 4.7 0 0 0 46.0 26.7" fill="none" stroke="var(--shine)" stroke-width="1.15" stroke-linecap="round"/>
+
+  <!-- Vertical glass wall refraction line -->
+  <path d="M 11.4 19.5 L 15.2 56.5" fill="none" stroke="var(--shine)" stroke-width="1.4" stroke-linecap="round"/>
+
+  <!-- Inner cavity floor and glass sham refraction ring -->
+  <path d="M 10.8 59.5 A 21.2 5.4 0 0 0 53.2 59.5" fill="none" stroke="var(--ink)" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M 13.2 66.8 A 18.8 4.6 0 0 0 50.8 66.8" fill="none" stroke="var(--subtle-ink)" stroke-width="1.0" stroke-linecap="round"/>
+
+  <!-- Outer tumbler rim, tapered walls, and base -->
+  <ellipse cx="32" cy="11" rx="29" ry="7.5" fill="none" stroke="var(--ink)" stroke-width="1.85"/>
+  <path d="M 3 11 L 9.5 68 A 22.5 6.2 0 0 0 54.5 68 L 61 11" fill="none" stroke="var(--ink)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
