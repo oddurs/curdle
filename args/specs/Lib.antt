@@ -1,0 +1,1 @@
+pub from Rattle.curdle_spec.specs.BytePredicates use is_no_crlf_byte, no_crlf

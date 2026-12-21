@@ -1,0 +1,140 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.curdle_spec.specs.BytePredicates use no_crlf, safe_filename_bytes
+from Rattle.curdle_url.crate.given use
+    copy_checked_no_ctrl-given, extend_pq_checked-given, find_authority_end-given,
+    find_byte-given, find_colon_before_hier-given, has_control_byte-given,
+    lower_host_nonempty-given, normalize_path_and_query-given, parse_ipv6_inner-given,
+    push_filtered_no_crlf-given, remote_filename-given, rfind_byte-given, strip_fragment-given
+from native.List use get_elem?, length
+from std.Bool use true
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub has_control_byte {𝓁} : has_control_byte-given {𝓁, _}
+has_control_byte = record {
+  scan = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len);
+  scan-measure = λ now. now.len - now.i;
+}
+
+abbrev pub extend_pq_checked {𝓁} : extend_pq_checked-given {𝓁, _}
+extend_pq_checked = record {
+  copy = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len)
+      × (get_elem? now.v.old 0 ≡ some 47)
+      × (no_crlf now.v.old ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub copy_checked_no_ctrl {𝓁} : copy_checked_no_ctrl-given {𝓁, _}
+copy_checked_no_ctrl = record {
+  copy = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len)
+      × (no_crlf now.out ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub lower_host_nonempty {𝓁} : lower_host_nonempty-given {𝓁, _}
+lower_host_nonempty = record {
+  copy = λ now.
+      (now.len ≡ length now.slice.now)
+      × (1 ≤ now.len)
+      × (now.i ≤ now.len)
+      × (length now.out ≡ now.i)
+      × (no_crlf now.out ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub parse_ipv6_inner {𝓁} : parse_ipv6_inner-given {𝓁, _}
+parse_ipv6_inner = record {
+  copy = λ now.
+      (now.len ≡ length now.inner.now)
+      × (1 ≤ now.len)
+      × (now.i ≤ now.len)
+      × (length now.out ≡ now.i)
+      × (no_crlf now.out ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub strip_fragment {𝓁} : strip_fragment-given {𝓁, _}
+strip_fragment = record {
+  find = λ now.
+      (now.len ≡ length now.raw.now)
+      × (now.i ≤ now.len);
+  find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub find_byte {𝓁} : find_byte-given {𝓁, _}
+find_byte = record {
+  find = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len);
+  find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub rfind_byte {𝓁} : rfind_byte-given {𝓁, _}
+rfind_byte = record {
+  find = λ now. now.i ≤ length now.bytes.now;
+  find-measure = λ now. now.i;
+}
+
+abbrev pub find_authority_end {𝓁} : find_authority_end-given {𝓁, _}
+find_authority_end = record {
+  find = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len);
+  find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub find_colon_before_hier {𝓁} : find_colon_before_hier-given {𝓁, _}
+find_colon_before_hier = record {
+  find = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len);
+  find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub normalize_path_and_query {𝓁} : normalize_path_and_query-given {𝓁, _}
+normalize_path_and_query = record {
+  split = λ now.
+      (now.plen ≡ length now.raw_path.now)
+      × (now.i ≤ now.plen);
+  split-measure = λ now. now.plen - now.i;
+  seg = λ now.
+      (now.plen ≡ length now.raw_path.now)
+      × (now.seg_start ≤ now.i)
+      × (now.i ≤ now.plen);
+  seg-measure = λ now. now.plen - now.i;
+  emit = λ now.
+      (now.slen ≡ length now.segs)
+      × (now.k ≤ now.slen)
+      × (get_elem? now.out 0 ≡ some 47)
+      × (no_crlf now.out ≡ true);
+  emit-measure = λ now. now.slen - now.k;
+}
+
+abbrev pub push_filtered_no_crlf {𝓁} : push_filtered_no_crlf-given {𝓁, _}
+push_filtered_no_crlf = record {
+  copy = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len)
+      × (no_crlf now.out.old ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub remote_filename {𝓁} : remote_filename-given {𝓁, _}
+remote_filename = record {
+  copy = λ now.
+      (now.len ≡ length now.cand.now)
+      × (1 ≤ now.len)
+      × (now.i ≤ now.len)
+      × (length now.out ≡ now.i)
+      × (safe_filename_bytes now.out ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}

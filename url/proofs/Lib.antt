@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front
+from Rattle.curdle_encoding.specs use
+    no_crlf_at, no_crlf_snoc, safe_filename_snoc
+from Rattle.curdle_url.types use Http, Https, Scheme
+from Rattle.curdle_url.specs use scheme_eq
+from native.List use elements, get_elem?, lengths
+from std.Bool use false
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+pub head_preserved_snoc :
+    (xs : List ℕ) (b v : ℕ)
+    → get_elem? xs 0 ≡ some v
+    → get_elem? (xs ++ [ b ]) 0 ≡ some v
+head_preserved_snoc xs b v h =
+    let hlt : 0 < native.List.length xs = at_bound xs 0 h in
+    at_front xs [ b ] 0 hlt ∙ h
+
+pub scheme_ne_eq_false :
+    (a b : Scheme) → a ≢ b → scheme_eq a b ≡ false
+scheme_ne_eq_false Http Http hne = absurd (hne refl)
+scheme_ne_eq_false Http Https _ = refl
+scheme_ne_eq_false Https Http _ = refl
+scheme_ne_eq_false Https Https hne = absurd (hne refl)
+
+pub ruleset default_tactic =
+    (auto, with_elements, with_lists, elements, lengths, append-nil, append_assoc,
+     no_crlf_snoc, no_crlf_at, safe_filename_snoc, head_preserved_snoc, scheme_ne_eq_false)

@@ -1,0 +1,578 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified `curl`-compatible CLI flag and positional argument parser.
+
+use curdle_encoding::{parse_u32_decimal, parse_u64_decimal};
+
+ghost { from Rattle.curdle_spec.specs.BytePredicates use is_no_crlf_byte, no_crlf };
+
+#[derive(Clone, Drop)]
+pub enum OutputTarget {
+    Stdout,
+    File(Vec<u8>),
+    RemoteName,
+}
+
+#[derive(Clone, Drop)]
+pub struct CliOptions {
+    pub show_help: bool,
+    pub show_version: bool,
+    pub url: Option<Vec<u8>>,
+    pub method: Vec<u8>,
+    pub explicit_method: bool,
+    pub head_only: bool,
+    pub include_headers: bool,
+    pub verbose: bool,
+    pub silent: bool,
+    pub show_error: bool,
+    pub fail_on_error: bool,
+    pub follow_redirects: bool,
+    pub max_redirs: u32,
+    pub headers: Vec<Vec<u8>>,
+    pub body: Option<Vec<u8>>,
+    pub user_auth: Option<Vec<u8>>,
+    pub user_agent: Vec<u8>,
+    pub output: OutputTarget,
+    pub max_time_secs: Option<u64>,
+    pub connect_timeout_secs: Option<u64>,
+    pub insecure: bool,
+    pub cacert: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Drop)]
+pub enum ArgError {
+    MissingValue(Vec<u8>),
+    UnknownOption(Vec<u8>),
+    InvalidNumber(Vec<u8>),
+    MissingUrl,
+    MultipleUrls,
+    InvalidMethod,
+}
+
+fn copy_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_bytes(bytes);
+    out
+}
+
+fn short_flag_name(ch: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'-');
+    out.push(ch);
+    out
+}
+
+#[inline]
+fn push_method_byte(v: &mut Vec<u8>, b: u8)
+    requires { is_no_crlf_byte b ≡ true }
+    ensures {
+        (length v.new ≡ length v.old + 1)
+        × (no_crlf v.old ≡ true → no_crlf v.new ≡ true)
+    }
+{
+    v.push(b);
+}
+
+#[inline]
+fn is_bad_method_byte(b: u8) -> bool
+    ensures { (result ≡ false) → (is_no_crlf_byte b ≡ true) }
+{
+    b <= 0x20 || b == 0x7f
+}
+
+fn validate_method(raw: &[u8]) -> Result<Vec<u8>, ArgError>
+    ensures {
+        elim result [
+            Ok m ↦ (1 ≤ length m) × (no_crlf m ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let len = raw.len();
+    if len == 0 {
+        return Err(ArgError::InvalidMethod);
+    }
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = raw[i];
+        if is_bad_method_byte(b) {
+            return Err(ArgError::InvalidMethod);
+        }
+        push_method_byte(&mut out, b);
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn method_get() -> Vec<u8>
+    ensures { (1 ≤ length result) × (no_crlf result ≡ true) }
+{
+    let mut m = Vec::new();
+    push_method_byte(&mut m, b'G');
+    push_method_byte(&mut m, b'E');
+    push_method_byte(&mut m, b'T');
+    m
+}
+
+fn method_head() -> Vec<u8>
+    ensures { (1 ≤ length result) × (no_crlf result ≡ true) }
+{
+    let mut m = Vec::new();
+    push_method_byte(&mut m, b'H');
+    push_method_byte(&mut m, b'E');
+    push_method_byte(&mut m, b'A');
+    push_method_byte(&mut m, b'D');
+    m
+}
+
+fn method_post() -> Vec<u8>
+    ensures { (1 ≤ length result) × (no_crlf result ≡ true) }
+{
+    let mut m = Vec::new();
+    push_method_byte(&mut m, b'P');
+    push_method_byte(&mut m, b'O');
+    push_method_byte(&mut m, b'S');
+    push_method_byte(&mut m, b'T');
+    m
+}
+
+fn append_body(slot: &mut Option<Vec<u8>>, chunk: &[u8]) {
+    match slot {
+        Some(existing) => {
+            existing.push(b'&');
+            existing.extend_from_bytes(chunk);
+        }
+        None => {
+            *slot = Some(copy_bytes(chunk));
+        }
+    }
+}
+
+fn find_eq(bytes: &[u8]) -> Option<usize>
+    ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'find: while i < len {
+        if bytes[i] == b'=' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
+    ensures {
+        elim result [
+            Ok opts ↦
+                opts.show_help ≡ false
+                → opts.show_version ≡ false
+                → (1 ≤ length opts.method) × (no_crlf opts.method ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut show_help = false;
+    let mut show_version = false;
+    let mut url: Option<Vec<u8>> = None;
+    let mut raw_explicit_method: Option<Vec<u8>> = None;
+    let mut head_only = false;
+    let mut include_headers = false;
+    let mut verbose = false;
+    let mut silent = false;
+    let mut show_error = false;
+    let mut fail_on_error = false;
+    let mut follow_redirects = false;
+    let mut max_redirs: u32 = 50;
+    let mut headers: Vec<Vec<u8>> = Vec::new();
+    let mut body: Option<Vec<u8>> = None;
+    let mut user_auth: Option<Vec<u8>> = None;
+    let mut user_agent = copy_bytes(b"curdle/0.1.0");
+    let mut output = OutputTarget::Stdout;
+    let mut max_time_secs: Option<u64> = None;
+    let mut connect_timeout_secs: Option<u64> = None;
+    let mut insecure = false;
+    let mut cacert: Option<Vec<u8>> = None;
+
+    let mut end_of_opts = false;
+    let argc = argv.len();
+    let mut idx: usize = if argc > 0 { 1 } else { 0 };
+
+    'scan: while idx < argc {
+        let arg: &[u8] = &argv[idx];
+        idx += 1;
+
+        if end_of_opts || arg.len() < 2 || arg[0] != b'-' {
+            if url.is_some() {
+                return Err(ArgError::MultipleUrls);
+            }
+            url = Some(copy_bytes(arg));
+            continue;
+        }
+
+        if arg == b"--" {
+            end_of_opts = true;
+            continue;
+        }
+
+        if arg[1] == b'-' {
+            let (opt_name, inline_val) = match find_eq(arg) {
+                Some(eq_pos) => (&arg[..eq_pos], Some(&arg[(eq_pos + 1)..])),
+                None => (arg, None),
+            };
+
+            if opt_name == b"--include" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                include_headers = true;
+            } else if opt_name == b"--head" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                head_only = true;
+            } else if opt_name == b"--verbose" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                verbose = true;
+            } else if opt_name == b"--silent" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                silent = true;
+            } else if opt_name == b"--show-error" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                show_error = true;
+            } else if opt_name == b"--fail" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                fail_on_error = true;
+            } else if opt_name == b"--location" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                follow_redirects = true;
+            } else if opt_name == b"--remote-name" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                output = OutputTarget::RemoteName;
+            } else if opt_name == b"--insecure" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                insecure = true;
+            } else if opt_name == b"--help" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                show_help = true;
+            } else if opt_name == b"--version" {
+                if inline_val.is_some() {
+                    return Err(ArgError::UnknownOption(copy_bytes(arg)));
+                }
+                show_version = true;
+            } else if opt_name == b"--request"
+                || opt_name == b"--header"
+                || opt_name == b"--data"
+                || opt_name == b"--data-raw"
+                || opt_name == b"--data-binary"
+                || opt_name == b"--max-redirs"
+                || opt_name == b"--output"
+                || opt_name == b"--user"
+                || opt_name == b"--user-agent"
+                || opt_name == b"--max-time"
+                || opt_name == b"--connect-timeout"
+                || opt_name == b"--cacert"
+            {
+                let val: &[u8] = match inline_val {
+                    Some(v) => v,
+                    None => {
+                        if idx >= argc {
+                            return Err(ArgError::MissingValue(copy_bytes(opt_name)));
+                        }
+                        let next_arg: &[u8] = &argv[idx];
+                        idx += 1;
+                        next_arg
+                    }
+                };
+                if opt_name == b"--request" {
+                    let checked = validate_method(val)?;
+                    raw_explicit_method = Some(checked);
+                } else if opt_name == b"--header" {
+                    headers.push(copy_bytes(val));
+                } else if opt_name == b"--data"
+                    || opt_name == b"--data-raw"
+                    || opt_name == b"--data-binary"
+                {
+                    append_body(&mut body, val);
+                } else if opt_name == b"--max-redirs" {
+                    let Some(n) = parse_u32_decimal(val) else {
+                        return Err(ArgError::InvalidNumber(copy_bytes(val)));
+                    };
+                    max_redirs = n;
+                } else if opt_name == b"--output" {
+                    output = OutputTarget::File(copy_bytes(val));
+                } else if opt_name == b"--user" {
+                    user_auth = Some(copy_bytes(val));
+                } else if opt_name == b"--user-agent" {
+                    user_agent = copy_bytes(val);
+                } else if opt_name == b"--max-time" {
+                    let Some(n) = parse_u64_decimal(val) else {
+                        return Err(ArgError::InvalidNumber(copy_bytes(val)));
+                    };
+                    max_time_secs = Some(n);
+                } else if opt_name == b"--connect-timeout" {
+                    let Some(n) = parse_u64_decimal(val) else {
+                        return Err(ArgError::InvalidNumber(copy_bytes(val)));
+                    };
+                    connect_timeout_secs = Some(n);
+                } else {
+                    cacert = Some(copy_bytes(val));
+                }
+            } else {
+                return Err(ArgError::UnknownOption(copy_bytes(arg)));
+            }
+            continue;
+        }
+
+        let alen = arg.len();
+        let idx_after_arg = idx;
+        let mut pos: usize = 1;
+        'cluster: while pos < alen {
+            let ch = arg[pos];
+            pos += 1;
+            if ch == b'i' {
+                include_headers = true;
+            } else if ch == b'I' {
+                head_only = true;
+            } else if ch == b'v' {
+                verbose = true;
+            } else if ch == b's' {
+                silent = true;
+            } else if ch == b'S' {
+                show_error = true;
+            } else if ch == b'f' {
+                fail_on_error = true;
+            } else if ch == b'L' {
+                follow_redirects = true;
+            } else if ch == b'O' {
+                output = OutputTarget::RemoteName;
+            } else if ch == b'k' {
+                insecure = true;
+            } else if ch == b'h' {
+                show_help = true;
+            } else if ch == b'V' {
+                show_version = true;
+            } else if ch == b'X'
+                || ch == b'H'
+                || ch == b'd'
+                || ch == b'o'
+                || ch == b'u'
+                || ch == b'A'
+                || ch == b'm'
+            {
+                let val: &[u8] = if pos < alen {
+                    let rest = &arg[pos..];
+                    pos = alen;
+                    rest
+                } else {
+                    if idx >= argc {
+                        return Err(ArgError::MissingValue(short_flag_name(ch)));
+                    }
+                    let next_arg: &[u8] = &argv[idx];
+                    idx += 1;
+                    next_arg
+                };
+                if ch == b'X' {
+                    let checked = validate_method(val)?;
+                    raw_explicit_method = Some(checked);
+                } else if ch == b'H' {
+                    headers.push(copy_bytes(val));
+                } else if ch == b'd' {
+                    append_body(&mut body, val);
+                } else if ch == b'o' {
+                    output = OutputTarget::File(copy_bytes(val));
+                } else if ch == b'u' {
+                    user_auth = Some(copy_bytes(val));
+                } else if ch == b'A' {
+                    user_agent = copy_bytes(val);
+                } else {
+                    let Some(n) = parse_u64_decimal(val) else {
+                        return Err(ArgError::InvalidNumber(copy_bytes(val)));
+                    };
+                    max_time_secs = Some(n);
+                }
+            } else {
+                return Err(ArgError::UnknownOption(short_flag_name(ch)));
+            }
+        }
+    }
+
+    if !show_help && !show_version && url.is_none() {
+        return Err(ArgError::MissingUrl);
+    }
+
+    let (method, explicit_method) = match raw_explicit_method {
+        Some(m) => (validate_method(&m)?, true),
+        None => {
+            if head_only {
+                (method_head(), false)
+            } else if body.is_some() {
+                (method_post(), false)
+            } else {
+                (method_get(), false)
+            }
+        }
+    };
+
+    Ok(CliOptions {
+        show_help,
+        show_version,
+        url,
+        method,
+        explicit_method,
+        head_only,
+        include_headers,
+        verbose,
+        silent,
+        show_error,
+        fail_on_error,
+        follow_redirects,
+        max_redirs,
+        headers,
+        body,
+        user_auth,
+        user_agent,
+        output,
+        max_time_secs,
+        connect_timeout_secs,
+        insecure,
+        cacert,
+    })
+}
+
+#[cfg(test)]
+fn make_argv(items: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for &item in items {
+        out.push(copy_bytes(item));
+    }
+    out
+}
+
+#[test]
+#[partial]
+fn test_clusters_defaults_and_data_join() {
+    let argv = make_argv(&[
+        b"curdle",
+        b"-fsSL",
+        b"-ikv",
+        b"-H",
+        b"Accept: application/json",
+        b"--header=X-Test: 1",
+        b"-d",
+        b"a=1",
+        b"--data-binary",
+        b"b=2",
+        b"-A",
+        b"test-agent/1.0",
+        b"--max-redirs",
+        b"10",
+        b"-m30",
+        b"--connect-timeout=5",
+        b"--cacert",
+        b"/etc/ssl/ca.pem",
+        b"-u",
+        b"bob:pw",
+        b"-O",
+        b"https://example.com/file.bin",
+    ]);
+    let opts = parse_args(&argv).unwrap();
+    assert!(!opts.show_help);
+    assert!(!opts.show_version);
+    assert!(opts.url.as_deref() == Some(&b"https://example.com/file.bin"[..]));
+    assert!(opts.method == b"POST");
+    assert!(!opts.explicit_method);
+    assert!(opts.fail_on_error);
+    assert!(opts.silent);
+    assert!(opts.show_error);
+    assert!(opts.follow_redirects);
+    assert!(opts.include_headers);
+    assert!(opts.insecure);
+    assert!(opts.verbose);
+    assert!(opts.max_redirs == 10);
+    assert!(opts.headers.len() == 2);
+    assert!(opts.headers[0] == b"Accept: application/json");
+    assert!(opts.headers[1] == b"X-Test: 1");
+    assert!(opts.body.as_deref() == Some(&b"a=1&b=2"[..]));
+    assert!(opts.user_agent == b"test-agent/1.0");
+    assert!(opts.max_time_secs == Some(30));
+    assert!(opts.connect_timeout_secs == Some(5));
+    assert!(opts.cacert.as_deref() == Some(&b"/etc/ssl/ca.pem"[..]));
+    assert!(opts.user_auth.as_deref() == Some(&b"bob:pw"[..]));
+    assert!(matches!(opts.output, OutputTarget::RemoteName));
+}
+
+#[test]
+#[partial]
+fn test_method_resolution_help_and_errors() {
+    let head_argv = make_argv(&[b"curdle", b"-I", b"https://example.com"]);
+    let head_opts = parse_args(&head_argv).unwrap();
+    assert!(head_opts.method == b"HEAD");
+    assert!(!head_opts.explicit_method);
+    assert!(head_opts.user_agent == b"curdle/0.1.0");
+    assert!(matches!(head_opts.output, OutputTarget::Stdout));
+
+    let explicit_argv = make_argv(&[b"curdle", b"-I", b"-XPUT", b"-o", b"out.txt", b"--", b"-weird-url"]);
+    let explicit_opts = parse_args(&explicit_argv).unwrap();
+    assert!(explicit_opts.method == b"PUT");
+    assert!(explicit_opts.explicit_method);
+    assert!(explicit_opts.url.as_deref() == Some(&b"-weird-url"[..]));
+    assert!(matches!(explicit_opts.output, OutputTarget::File(ref p) if p == b"out.txt"));
+
+    let help_argv = make_argv(&[b"curdle", b"--help"]);
+    let help_opts = parse_args(&help_argv).unwrap();
+    assert!(help_opts.show_help);
+    assert!(help_opts.url.is_none());
+
+    let ver_argv = make_argv(&[b"curdle", b"-V"]);
+    let ver_opts = parse_args(&ver_argv).unwrap();
+    assert!(ver_opts.show_version);
+
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle"])),
+        Err(ArgError::MissingUrl)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"http://a", b"http://b"])),
+        Err(ArgError::MultipleUrls)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"-X", b"G\r\nET", b"http://a"])),
+        Err(ArgError::InvalidMethod)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"-X", b"", b"http://a"])),
+        Err(ArgError::InvalidMethod)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"-H"])),
+        Err(ArgError::MissingValue(_))
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"--bogus", b"http://a"])),
+        Err(ArgError::UnknownOption(_))
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"--max-time", b"abc", b"http://a"])),
+        Err(ArgError::InvalidNumber(_))
+    ));
+}
