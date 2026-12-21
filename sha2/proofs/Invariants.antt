@@ -6,7 +6,8 @@ from Rattle.curdle_sha2.crate.given use
     compress256-given, compress512-given, ct_eq_32-given, ct_eq_48-given,
     hkdf_expand_label_12-given, hkdf_expand_label_32-given, hkdf_expand_label_sha256-given,
     hkdf_expand_sha256-given, hmac_sha256-given, hmac_sha384-given, impl-Sha256-finalize-given,
-    impl-Sha256-update-given, impl-Sha512-finalize_64-given, impl-Sha512-update-given, sha384-given
+    impl-Sha256-update-given, impl-Sha512-finalize_64-given, impl-Sha512-update-given,
+    matches_spki_pin_digest-given, sha384-given
 from native.List use get_or, length
 from std.Path use ◌≡◌
 
@@ -147,4 +148,13 @@ ct_eq_48 = record {
       × (now.diff ≡ 0 → ((j : ℕ) → j < now.i → get_or now.args.a.now j 0 ≡ get_or now.args.b.now j 0))
       × (((j : ℕ) → j < now.i → get_or now.args.a.now j 0 ≡ get_or now.args.b.now j 0) → now.diff ≡ 0);
   eq48-measure = λ now. 48 - now.i;
+}
+
+abbrev pub matches_spki_pin_digest {𝓁} : matches_spki_pin_digest-given {𝓁, _}
+matches_spki_pin_digest = record {
+  pins = λ now.
+      (now.n ≡ length now.args.pins.now)
+      × (now.i ≤ now.n)
+      × (now.n ≡ 0 → now.matched ≡ 0);
+  pins-measure = λ now. now.n - now.i;
 }

@@ -9,6 +9,7 @@ rattle_binary(
         "//args:curdle_args",
         "//encoding:curdle_encoding",
         "//http:curdle_http",
+        "//sha2:curdle_sha2",
         "//spec:curdle_spec",
         "//tls13:curdle_tls13",
         "//url:curdle_url",
@@ -16,7 +17,6 @@ rattle_binary(
         "@rattle//library/std",
     ],
     test_deps = [
-        "//sha2:curdle_sha2",
         "//x25519:curdle_x25519",
     ],
 )

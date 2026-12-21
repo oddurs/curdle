@@ -3,7 +3,10 @@
 
 //! Verified `curl`-compatible CLI flag and positional argument parser.
 
-use curdle_encoding::{format_u64_decimal, parse_u32_decimal, parse_u64_decimal};
+use curdle_encoding::{
+    base64_decode_ignore_ws, eq_ignore_ascii_case, format_u64_decimal, parse_u32_decimal,
+    parse_u64_decimal, urlencode_form_arg,
+};
 
 ghost { from Rattle.curdle_spec.specs.BytePredicates use is_no_crlf_byte, no_crlf };
 
@@ -39,6 +42,8 @@ pub struct CliOptions {
     pub insecure: bool,
     pub cacert: Option<Vec<u8>>,
     pub write_out: Option<Vec<u8>>,
+    pub dump_header: Option<Vec<u8>>,
+    pub pinned_pubkeys: Vec<[u8; 32]>,
 }
 
 #[derive(Clone, Drop)]
@@ -63,6 +68,7 @@ pub enum ArgError {
     MissingUrl,
     MultipleUrls,
     InvalidMethod,
+    InvalidPinnedPubKey,
 }
 
 fn copy_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -165,18 +171,81 @@ fn append_body(slot: &mut Option<Vec<u8>>, chunk: &[u8]) {
     }
 }
 
-fn find_eq(bytes: &[u8]) -> Option<usize>
+fn append_raw_body(slot: &mut Option<Vec<u8>>, chunk: &[u8]) {
+    match slot {
+        Some(existing) => existing.extend_from_bytes(chunk),
+        None => *slot = Some(copy_bytes(chunk)),
+    }
+}
+
+fn find_byte(bytes: &[u8], target: u8) -> Option<usize>
     ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
 {
     let len = bytes.len();
     let mut i: usize = 0;
     'find: while i < len {
-        if bytes[i] == b'=' {
+        if bytes[i] == target {
             return Some(i);
         }
         i += 1;
     }
     None
+}
+
+fn has_header_named(headers: &[Vec<u8>], name: &[u8]) -> bool {
+    let n = headers.len();
+    let mut i: usize = 0;
+    'hdrs: while i < n {
+        let line: &[u8] = &headers[i];
+        if let Some(colon) = find_byte(line, b':') {
+            if eq_ignore_ascii_case(&line[..colon], name) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_one_spki_pin(entry: &[u8]) -> Result<[u8; 32], ArgError> {
+    if entry.len() <= 8 || !eq_ignore_ascii_case(&entry[..8], b"sha256//") {
+        return Err(ArgError::InvalidPinnedPubKey);
+    }
+    let Some(raw) = base64_decode_ignore_ws(&entry[8..]) else {
+        return Err(ArgError::InvalidPinnedPubKey);
+    };
+    if raw.len() != 32 {
+        return Err(ArgError::InvalidPinnedPubKey);
+    }
+    let mut out = [0u8; 32];
+    let mut k: usize = 0;
+    'copy32: while k < 32 {
+        out[k] = raw[k];
+        k += 1;
+    }
+    Ok(out)
+}
+
+/// Parse a `curl`-compatible `--pinnedpubkey sha256//<base64>[;sha256//<base64>...]` pin set.
+pub fn parse_pinned_pubkeys(spec: &[u8]) -> Result<Vec<[u8; 32]>, ArgError>
+    ensures { elim result [ Ok pins ↦ 1 ≤ length pins | Err _ ↦ ⊤ ] }
+{
+    let len = spec.len();
+    if len == 0 {
+        return Err(ArgError::InvalidPinnedPubKey);
+    }
+    let mut pins: Vec<[u8; 32]> = Vec::new();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    'split: while i < len {
+        if spec[i] == b';' {
+            pins.push(parse_one_spki_pin(&spec[start..i])?);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    pins.push(parse_one_spki_pin(&spec[start..len])?);
+    Ok(pins)
 }
 
 pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
@@ -212,6 +281,9 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
     let mut insecure = false;
     let mut cacert: Option<Vec<u8>> = None;
     let mut write_out: Option<Vec<u8>> = None;
+    let mut dump_header: Option<Vec<u8>> = None;
+    let mut pinned_pubkeys: Vec<[u8; 32]> = Vec::new();
+    let mut json_mode = false;
 
     let mut end_of_opts = false;
     let argc = argv.len();
@@ -235,7 +307,7 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
         }
 
         if arg[1] == b'-' {
-            let (opt_name, inline_val) = match find_eq(arg) {
+            let (opt_name, inline_val) = match find_byte(arg, b'=') {
                 Some(eq_pos) => (&arg[..eq_pos], Some(&arg[(eq_pos + 1)..])),
                 None => (arg, None),
             };
@@ -300,13 +372,19 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                 || opt_name == b"--data"
                 || opt_name == b"--data-raw"
                 || opt_name == b"--data-binary"
+                || opt_name == b"--data-urlencode"
+                || opt_name == b"--json"
                 || opt_name == b"--max-redirs"
                 || opt_name == b"--output"
+                || opt_name == b"--dump-header"
+                || opt_name == b"--referer"
+                || opt_name == b"--range"
                 || opt_name == b"--user"
                 || opt_name == b"--user-agent"
                 || opt_name == b"--max-time"
                 || opt_name == b"--connect-timeout"
                 || opt_name == b"--cacert"
+                || opt_name == b"--pinnedpubkey"
                 || opt_name == b"--write-out"
             {
                 let val: &[u8] = match inline_val {
@@ -330,6 +408,12 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                     || opt_name == b"--data-binary"
                 {
                     append_body(&mut body, val);
+                } else if opt_name == b"--data-urlencode" {
+                    let enc = urlencode_form_arg(val);
+                    append_body(&mut body, &enc);
+                } else if opt_name == b"--json" {
+                    append_raw_body(&mut body, val);
+                    json_mode = true;
                 } else if opt_name == b"--max-redirs" {
                     let Some(n) = parse_u32_decimal(val) else {
                         return Err(ArgError::InvalidNumber(copy_bytes(val)));
@@ -337,6 +421,16 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                     max_redirs = n;
                 } else if opt_name == b"--output" {
                     output = OutputTarget::File(copy_bytes(val));
+                } else if opt_name == b"--dump-header" {
+                    dump_header = Some(copy_bytes(val));
+                } else if opt_name == b"--referer" {
+                    let mut h = copy_bytes(b"Referer: ");
+                    h.extend_from_bytes(val);
+                    headers.push(h);
+                } else if opt_name == b"--range" {
+                    let mut h = copy_bytes(b"Range: bytes=");
+                    h.extend_from_bytes(val);
+                    headers.push(h);
                 } else if opt_name == b"--user" {
                     user_auth = Some(copy_bytes(val));
                 } else if opt_name == b"--user-agent" {
@@ -351,6 +445,8 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                         return Err(ArgError::InvalidNumber(copy_bytes(val)));
                     };
                     connect_timeout_secs = Some(n);
+                } else if opt_name == b"--pinnedpubkey" {
+                    pinned_pubkeys = parse_pinned_pubkeys(val)?;
                 } else if opt_name == b"--write-out" {
                     write_out = Some(copy_bytes(val));
                 } else {
@@ -394,6 +490,9 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                 || ch == b'H'
                 || ch == b'd'
                 || ch == b'o'
+                || ch == b'D'
+                || ch == b'e'
+                || ch == b'r'
                 || ch == b'u'
                 || ch == b'A'
                 || ch == b'm'
@@ -420,6 +519,16 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
                     append_body(&mut body, val);
                 } else if ch == b'o' {
                     output = OutputTarget::File(copy_bytes(val));
+                } else if ch == b'D' {
+                    dump_header = Some(copy_bytes(val));
+                } else if ch == b'e' {
+                    let mut h = copy_bytes(b"Referer: ");
+                    h.extend_from_bytes(val);
+                    headers.push(h);
+                } else if ch == b'r' {
+                    let mut h = copy_bytes(b"Range: bytes=");
+                    h.extend_from_bytes(val);
+                    headers.push(h);
                 } else if ch == b'u' {
                     user_auth = Some(copy_bytes(val));
                 } else if ch == b'A' {
@@ -440,6 +549,15 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
 
     if !show_help && !show_version && url.is_none() {
         return Err(ArgError::MissingUrl);
+    }
+
+    if json_mode {
+        if !has_header_named(&headers, b"Content-Type") {
+            headers.push(copy_bytes(b"Content-Type: application/json"));
+        }
+        if !has_header_named(&headers, b"Accept") {
+            headers.push(copy_bytes(b"Accept: application/json"));
+        }
     }
 
     let (method, explicit_method) = match raw_explicit_method {
@@ -479,6 +597,8 @@ pub fn parse_args(argv: &[Vec<u8>]) -> Result<CliOptions, ArgError>
         insecure,
         cacert,
         write_out,
+        dump_header,
+        pinned_pubkeys,
     })
 }
 
@@ -730,5 +850,61 @@ fn test_method_resolution_help_and_errors() {
     assert!(matches!(
         parse_args(&make_argv(&[b"curdle", b"--max-time", b"abc", b"http://a"])),
         Err(ArgError::InvalidNumber(_))
+    ));
+
+    let power_argv = make_argv(&[
+        b"curdle",
+        b"--json",
+        b"{\"ok\":true}",
+        b"-D",
+        b"headers.txt",
+        b"-e",
+        b"https://ref.example/",
+        b"-r",
+        b"0-1023",
+        b"--pinnedpubkey",
+        b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;SHA256////////////////////////////////////////////8=",
+        b"https://api.example.com/v1",
+    ]);
+    let power_opts = parse_args(&power_argv).unwrap();
+    assert!(power_opts.method == b"POST" && !power_opts.explicit_method);
+    assert!(power_opts.body.as_deref() == Some(&b"{\"ok\":true}"[..]));
+    assert!(power_opts.dump_header.as_deref() == Some(&b"headers.txt"[..]));
+    assert!(power_opts.pinned_pubkeys.len() == 2);
+    assert!(power_opts.pinned_pubkeys[0] == [0u8; 32]);
+    assert!(power_opts.pinned_pubkeys[1] == [0xffu8; 32]);
+    assert!(power_opts.headers.len() == 4);
+    assert!(power_opts.headers[0] == b"Referer: https://ref.example/");
+    assert!(power_opts.headers[1] == b"Range: bytes=0-1023");
+    assert!(power_opts.headers[2] == b"Content-Type: application/json");
+    assert!(power_opts.headers[3] == b"Accept: application/json");
+
+    let urlenc_argv = make_argv(&[
+        b"curdle",
+        b"--data-urlencode",
+        b"q=a b+c",
+        b"--data-urlencode==raw/slash",
+        b"https://example.com/search",
+    ]);
+    let urlenc_opts = parse_args(&urlenc_argv).unwrap();
+    assert!(urlenc_opts.method == b"POST");
+    assert!(urlenc_opts.body.as_deref() == Some(&b"q=a%20b%2Bc&raw%2Fslash"[..]));
+
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"--pinnedpubkey", b"md5//AAAA", b"https://a"])),
+        Err(ArgError::InvalidPinnedPubKey)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[b"curdle", b"--pinnedpubkey", b"sha256//Zm9v", b"https://a"])),
+        Err(ArgError::InvalidPinnedPubKey)
+    ));
+    assert!(matches!(
+        parse_args(&make_argv(&[
+            b"curdle",
+            b"--pinnedpubkey",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;",
+            b"https://a",
+        ])),
+        Err(ArgError::InvalidPinnedPubKey)
     ));
 }

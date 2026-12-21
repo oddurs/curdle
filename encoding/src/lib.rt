@@ -130,8 +130,11 @@ pub fn parse_u64_decimal(bytes: &[u8]) -> Option<u64> {
 }
 
 #[inline]
-fn hex_val(b: u8) -> Option<u64>
-    ensures { elim result [ Some v ↦ v < 16 | None ↦ ⊤ ] }
+pub fn hex_val(b: u8) -> Option<u64>
+    ensures {
+        (result ≡ specs.spec_hex_val b)
+        × (elim result [ Some v ↦ v < 16 | None ↦ ⊤ ])
+    }
 {
     if b >= b'0' && b <= b'9' {
         Some((b - b'0') as u64)
@@ -141,6 +144,37 @@ fn hex_val(b: u8) -> Option<u64>
         Some((b - b'A' + 10) as u64)
     } else {
         None
+    }
+}
+
+#[inline]
+pub fn is_unreserved(b: u8) -> bool
+    ensures {
+        (result ≡ specs.is_unreserved_byte b)
+        × (result ≡ true → is_no_crlf_byte b ≡ true)
+    }
+{
+    (b >= b'A' && b <= b'Z')
+        || (b >= b'a' && b <= b'z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'-'
+        || b == b'.'
+        || b == b'_'
+        || b == b'~'
+}
+
+#[inline]
+pub fn hex_upper_nibble(nibble: u8) -> u8
+    requires { nibble < 16 }
+    ensures {
+        (result ≡ specs.spec_hex_upper nibble)
+        × (is_no_crlf_byte result ≡ true)
+    }
+{
+    if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
     }
 }
 
@@ -212,7 +246,10 @@ pub fn format_u64_decimal(n: u64) -> Vec<u8>
 #[inline]
 fn b64_char(idx: u8) -> u8
     requires { idx < 64 }
-    ensures { is_no_crlf_byte result ≡ true }
+    ensures {
+        (result ≡ specs.spec_b64_char idx)
+        × (is_no_crlf_byte result ≡ true)
+    }
 {
     if idx < 26 {
         b'A' + idx
@@ -272,7 +309,10 @@ pub fn base64_encode(input: &[u8]) -> Vec<u8>
 
 #[inline]
 fn b64_val(b: u8) -> Option<u32>
-    ensures { elim result [ Some v ↦ v < 64 | None ↦ ⊤ ] }
+    ensures {
+        (result ≡ specs.spec_b64_val b)
+        × (elim result [ Some v ↦ v < 64 | None ↦ ⊤ ])
+    }
 {
     if b >= b'A' && b <= b'Z' {
         Some((b - b'A') as u32)
@@ -349,6 +389,109 @@ pub fn base64_decode_ignore_ws(input: &[u8]) -> Option<Vec<u8>> {
         j += 4;
     }
     Some(out)
+}
+
+fn append_percent_encoded(out: &mut Vec<u8>, raw: &[u8])
+    requires { no_crlf out.old ≡ true }
+    ensures {
+        (length out.old + length raw.now ≤ length out.new)
+        × (no_crlf out.new ≡ true)
+    }
+{
+    let n = raw.len();
+    let mut i: usize = 0;
+    'pct_enc: while i < n {
+        let b = raw[i];
+        if is_unreserved(b) {
+            push_safe(out, b);
+        } else {
+            let hi = hex_upper_nibble(b / 16);
+            let lo = hex_upper_nibble(b % 16);
+            push_safe(out, b'%');
+            push_safe(out, hi);
+            push_safe(out, lo);
+        }
+        i += 1;
+    }
+}
+
+/// RFC 3986 §2.1 percent-encoder producing CRLF-free ASCII output.
+pub fn percent_encode(raw: &[u8]) -> Vec<u8>
+    ensures {
+        (length raw.now ≤ length result)
+        × (no_crlf result ≡ true)
+    }
+{
+    let mut out = Vec::new();
+    append_percent_encoded(&mut out, raw);
+    out
+}
+
+/// RFC 3986 §2.1 percent-decoder rejecting truncated or non-hex `%XX` sequences.
+pub fn percent_decode(encoded: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        elim result [
+            Some out ↦ length out ≤ length encoded.now
+            | None ↦ ⊤
+        ]
+    }
+{
+    let n = encoded.len();
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    'pct_dec: while i < n {
+        let c0 = encoded[i];
+        if c0 == b'%' {
+            if n - i < 3 {
+                return None;
+            }
+            let Some(hi) = hex_val(encoded[i + 1]) else {
+                return None;
+            };
+            let Some(lo) = hex_val(encoded[i + 2]) else {
+                return None;
+            };
+            out.push(((hi * 16) + lo) as u8);
+            i += 3;
+        } else {
+            out.push(c0);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn find_eq_byte(bytes: &[u8]) -> Option<usize>
+    ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
+{
+    let n = bytes.len();
+    let mut i: usize = 0;
+    'find_eq: while i < n {
+        if bytes[i] == b'=' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Encode a `curl --data-urlencode` operand (`=value`, `name=value`, or raw `value`).
+pub fn urlencode_form_arg(arg: &[u8]) -> Vec<u8>
+    ensures { no_crlf result ≡ true }
+{
+    if !arg.is_empty() && arg[0] == b'=' {
+        return percent_encode(&arg[1..]);
+    }
+    match find_eq_byte(arg) {
+        Some(pos) => {
+            let mut out = Vec::new();
+            append_percent_encoded(&mut out, &arg[..pos]);
+            push_safe(&mut out, b'=');
+            append_percent_encoded(&mut out, &arg[(pos + 1)..]);
+            out
+        }
+        None => percent_encode(arg),
+    }
 }
 
 #[test]
@@ -437,4 +580,14 @@ fn test_ascii_and_numeric_parsers() {
     assert!(format_u64_decimal(0) == b"0");
     assert!(format_u64_decimal(443) == b"443");
     assert!(format_u64_decimal(18446744073709551615) == b"18446744073709551615");
+
+    assert!(percent_encode(b"hello world&100%") == b"hello%20world%26100%25");
+    assert!(percent_encode(b"Az09-._~") == b"Az09-._~");
+    assert!(percent_decode(b"hello%20world%26100%25").as_deref() == Some(&b"hello world&100%"[..]));
+    assert!(percent_decode(b"%41%6a%30").as_deref() == Some(&b"Aj0"[..]));
+    assert!(percent_decode(b"bad%2").is_none());
+    assert!(percent_decode(b"bad%GG").is_none());
+    assert!(urlencode_form_arg(b"q=milk & honey") == b"q=milk%20%26%20honey");
+    assert!(urlencode_form_arg(b"=raw=val") == b"raw%3Dval");
+    assert!(urlencode_form_arg(b"plain text") == b"plain%20text");
 }
