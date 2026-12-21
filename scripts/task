@@ -74,11 +74,12 @@ find_antt() {
 }
 
 source_files() {
-  find spec encoding url args http sha2 chacha_poly x25519 bigint x509 tls13 cli tests scripts .githooks .github docs site \
+  find spec encoding url args http sha2 chacha_poly x25519 bigint x509 tls13 cli tests scripts .githooks .github docs site completions \
     -maxdepth 4 -type f \
     \( -name '*.antt' -o -name '*.rt' -o -name '*.py' -o -name '*.sh' \
        -o -name '*.md' -o -name '*.yml' -o -name '*.json' -o -name '*.bazel' \
        -o -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' \
+       -o -name '*.1' -o -name '*.bash' -o -name '*.zsh' -o -name '*.fish' \
        -o -name 'commit-msg' -o -name 'pre-commit' -o -name 'pre-push' \
        -o -name 'task' -o -name 'agent' -o -name 'setup' -o -name 'bench' \) \
     2>/dev/null | sort
@@ -138,13 +139,32 @@ if errors:
 
 cmd_lint_fast() {
   say "==> lint (shell, hygiene)"
-  for s in scripts/task scripts/agent scripts/setup scripts/test-agent.sh \
+  for s in scripts/task scripts/agent scripts/setup scripts/test-agent.sh scripts/package-release.sh \
            .githooks/commit-msg .githooks/pre-commit .githooks/pre-push; do
     [ -f "$s" ] && sh -n "$s"
   done
   if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -s sh scripts/task scripts/agent scripts/setup scripts/test-agent.sh \
+    shellcheck -s sh scripts/task scripts/agent scripts/setup scripts/test-agent.sh scripts/package-release.sh \
       .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
+    if [ -f completions/curdle.bash ]; then
+      shellcheck -s bash completions/curdle.bash
+    fi
+  fi
+  if [ -f completions/curdle.bash ] && command -v bash >/dev/null 2>&1; then
+    bash -n completions/curdle.bash
+  fi
+  if [ -f completions/curdle.zsh ] && command -v zsh >/dev/null 2>&1; then
+    zsh -n completions/curdle.zsh
+  fi
+  if [ -f completions/curdle.fish ] && command -v fish >/dev/null 2>&1; then
+    fish --no-execute completions/curdle.fish
+  fi
+  if [ -f docs/curdle.1 ] && command -v groff >/dev/null 2>&1; then
+    groff_out=$(groff -man -Tutf8 -ww -z docs/curdle.1 2>&1)
+    if [ -n "$groff_out" ]; then
+      printf '%s\n' "$groff_out" >&2
+      die "groff reported warnings in docs/curdle.1"
+    fi
   fi
   if [ -f site/logo.svg ]; then
     python3 -c 'import xml.etree.ElementTree as ET; ET.parse("site/logo.svg")'
@@ -294,6 +314,11 @@ cmd_bench() {
   python3 "$ROOT/scripts/bench" "$ROOT/bazel-bin/cli/curdle"
 }
 
+cmd_dist() {
+  say "==> dist"
+  sh "$ROOT/scripts/package-release.sh" "${1:-0.1.0}"
+}
+
 cmd_check() {
   cmd_fmt_check
   cmd_lint
@@ -310,9 +335,10 @@ case "${1:-}" in
   test)      cmd_test ;;
   build)     cmd_build ;;
   bench)     cmd_bench ;;
+  dist)      cmd_dist "${2:-0.1.0}" ;;
   check)     cmd_check ;;
   *)
-    printf 'usage: %s {fmt|fmt:check|lint|test|build|bench|check}\n' "$0" >&2
+    printf 'usage: %s {fmt|fmt:check|lint|test|build|bench|dist|check}\n' "$0" >&2
     exit 2
     ;;
 esac

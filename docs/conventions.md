@@ -7,6 +7,13 @@
 - Every crate stays strictly below 1,000 source lines.
 - Every bug fix arrives with a test vector or AnTT theorem that fails without the fix.
 
+## Performance and Streaming Rules
+
+- **Constant-memory body streaming**: `cli` streams `Content-Length`, `Transfer-Encoding: chunked`, and `UntilEof` response bodies directly to the output file descriptor without accumulating the full payload in heap memory.
+- **Linear chunk decoding**: `curdle_http::decode_chunked_from` advances a verified byte cursor (`chunk_cursor_trans`) across incremental socket reads so multi-thousand-chunk transfers run in `O(N)` time.
+- **Word-level public-key arithmetic**: `curdle_bigint` executes RSA-2048/3072/4096 and NIST P-256/P-384 modular reductions via 64-bit CIOS Montgomery multiplication (`odd_word_nonzero`) and Shamir simultaneous double-scalar multiplication.
+- **Single-flight handshake completion**: `cli` sets `TCP_NODELAY` and coalesces the TLS 1.3 `Client Finished` record and serialized HTTP/1.1 request into one outbound socket write when a request fits within a single flight.
+
 ## Protocol Security Rules
 
 - **HTTP CRLF freedom**: request serialization rejects any method, target, header name, or header value containing `\r` (`0x0d`) or `\n` (`0x0a`).

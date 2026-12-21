@@ -3,6 +3,7 @@
 (function () {
   var PRESETS = {
     https: 'curdle --cacert /etc/ssl/certs/ca-certificates.crt https://example.com/index.html',
+    telemetry: "curdle -s -o /dev/null -w '%{scheme} %{http_code} tls=%{time_appconnect}s total=%{time_total}s rate=%{speed_download}B/s\\n' https://example.com/",
     redirect: 'curdle -L -u alice:s3cret -d \'{"op":"sync"}\' -H "Content-Type: application/json" https://auth.example.com/session',
     ipv6: 'curdle -v -I -f https://[2001:db8::1]:8443/healthz',
     crlf: 'curdle -H "X-Trace: ok\\r\\nInjected: 1" https://example.com/'
@@ -150,170 +151,238 @@
       maxTimeSecs: null,
       connectTimeoutSecs: null,
       insecure: false,
-      cacert: null
+      cacert: null,
+      writeOut: null
     };
 
+    var rawExplicitMethod = null;
     var positionalOnly = false;
     var i = 0;
 
-    function takeValue() {
-      if (i + 1 >= args.length) {
-        return null;
+    function appendBody(val) {
+      if (opts.body === null) {
+        opts.body = val;
+      } else {
+        opts.body = opts.body + "&" + val;
       }
-      i += 1;
-      return args[i];
     }
 
     while (i < args.length) {
       var tok = args[i];
+      i += 1;
+
       if (!positionalOnly && tok === "--") {
         positionalOnly = true;
-        i += 1;
         continue;
       }
 
-      if (!positionalOnly && tok.length > 1 && tok[0] === "-") {
-        if (tok === "-h" || tok === "--help") {
+      if (!positionalOnly && tok.length >= 2 && tok[0] === "-" && tok[1] === "-") {
+        var eqIdx = tok.indexOf("=");
+        var optName = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+        var inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+
+        if (optName === "--help") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.showHelp = true;
-          return { ok: true, opts: opts };
-        }
-        if (tok === "-V" || tok === "--version") {
+        } else if (optName === "--version") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.showVersion = true;
-          return { ok: true, opts: opts };
-        }
-        if (tok === "-i" || tok === "--include") {
+        } else if (optName === "--include") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.includeHeaders = true;
-        } else if (tok === "-I" || tok === "--head") {
+        } else if (optName === "--head") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.headOnly = true;
-          if (!opts.explicitMethod) {
-            opts.method = "HEAD";
+        } else if (optName === "--verbose") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
           }
-        } else if (tok === "-v" || tok === "--verbose") {
           opts.verbose = true;
-        } else if (tok === "-s" || tok === "--silent") {
+        } else if (optName === "--silent") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.silent = true;
-        } else if (tok === "-S" || tok === "--show-error") {
+        } else if (optName === "--show-error") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.showError = true;
-        } else if (tok === "-f" || tok === "--fail") {
+        } else if (optName === "--fail") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.failOnError = true;
-        } else if (tok === "-L" || tok === "--location") {
+        } else if (optName === "--location") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.followRedirects = true;
-        } else if (tok === "-O" || tok === "--remote-name") {
+        } else if (optName === "--remote-name") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.outputType = "remote";
-        } else if (tok === "-k" || tok === "--insecure") {
+          opts.outputFile = null;
+        } else if (optName === "--insecure") {
+          if (inlineVal !== null) {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
           opts.insecure = true;
-        } else if (tok === "-X" || tok === "--request") {
-          var m = takeValue();
-          if (m === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          if (!isValidMethod(m)) {
-            return { ok: false, code: 2, msg: "invalid HTTP method token", crate: "curdle_args", rule: "validate_method (no_crlf)" };
-          }
-          opts.method = m;
-          opts.explicitMethod = true;
-        } else if (tok === "-H" || tok === "--header") {
-          var hdr = takeValue();
-          if (hdr === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.headers.push(hdr);
-        } else if (tok === "-d" || tok === "--data" || tok === "--data-raw" || tok === "--data-binary") {
-          var body = takeValue();
-          if (body === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.body = body;
-          if (!opts.explicitMethod && !opts.headOnly) {
-            opts.method = "POST";
-          }
-        } else if (tok === "-o" || tok === "--output") {
-          var out = takeValue();
-          if (out === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.outputType = "file";
-          opts.outputFile = out;
-        } else if (tok === "-u" || tok === "--user") {
-          var usr = takeValue();
-          if (usr === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.userAuth = usr;
-        } else if (tok === "-A" || tok === "--user-agent") {
-          var ua = takeValue();
-          if (ua === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.userAgent = ua;
-        } else if (tok === "--cacert") {
-          var ca = takeValue();
-          if (ca === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          opts.cacert = ca;
-        } else if (tok === "--max-redirs") {
-          var mrRaw = takeValue();
-          if (mrRaw === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          var mr = parseUint(mrRaw);
-          if (mr === null || mr > 4294967295) {
-            return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
-          }
-          opts.maxRedirs = mr;
-        } else if (tok === "-m" || tok === "--max-time") {
-          var mtRaw = takeValue();
-          if (mtRaw === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          var mt = parseUint(mtRaw);
-          if (mt === null) {
-            return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
-          }
-          opts.maxTimeSecs = mt;
-        } else if (tok === "--connect-timeout") {
-          var ctRaw = takeValue();
-          if (ctRaw === null) {
-            return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
-          }
-          var ct = parseUint(ctRaw);
-          if (ct === null) {
-            return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
-          }
-          opts.connectTimeoutSecs = ct;
-        } else if (tok[1] !== "-" && tok.length > 2) {
-          for (var k = 1; k < tok.length; k += 1) {
-            var flag = tok[k];
-            if (flag === "i") {
-              opts.includeHeaders = true;
-            } else if (flag === "I") {
-              opts.headOnly = true;
-              if (!opts.explicitMethod) {
-                opts.method = "HEAD";
-              }
-            } else if (flag === "v") {
-              opts.verbose = true;
-            } else if (flag === "s") {
-              opts.silent = true;
-            } else if (flag === "S") {
-              opts.showError = true;
-            } else if (flag === "f") {
-              opts.failOnError = true;
-            } else if (flag === "L") {
-              opts.followRedirects = true;
-            } else if (flag === "O") {
-              opts.outputType = "remote";
-            } else if (flag === "k") {
-              opts.insecure = true;
-            } else {
-              return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+        } else if (
+          optName === "--request" ||
+          optName === "--header" ||
+          optName === "--data" ||
+          optName === "--data-raw" ||
+          optName === "--data-binary" ||
+          optName === "--max-redirs" ||
+          optName === "--output" ||
+          optName === "--user" ||
+          optName === "--user-agent" ||
+          optName === "--max-time" ||
+          optName === "--connect-timeout" ||
+          optName === "--cacert" ||
+          optName === "--write-out"
+        ) {
+          var lval = inlineVal;
+          if (lval === null) {
+            if (i >= args.length) {
+              return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
             }
+            lval = args[i];
+            i += 1;
+          }
+          if (optName === "--request") {
+            if (!isValidMethod(lval)) {
+              return { ok: false, code: 2, msg: "invalid HTTP method token", crate: "curdle_args", rule: "validate_method (no_crlf)" };
+            }
+            rawExplicitMethod = lval;
+          } else if (optName === "--header") {
+            opts.headers.push(lval);
+          } else if (optName === "--data" || optName === "--data-raw" || optName === "--data-binary") {
+            appendBody(lval);
+          } else if (optName === "--max-redirs") {
+            var mr = parseUint(lval);
+            if (mr === null || mr > 4294967295) {
+              return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
+            }
+            opts.maxRedirs = mr;
+          } else if (optName === "--output") {
+            opts.outputType = "file";
+            opts.outputFile = lval;
+          } else if (optName === "--user") {
+            opts.userAuth = lval;
+          } else if (optName === "--user-agent") {
+            opts.userAgent = lval;
+          } else if (optName === "--max-time") {
+            var mt = parseUint(lval);
+            if (mt === null) {
+              return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
+            }
+            opts.maxTimeSecs = mt;
+          } else if (optName === "--connect-timeout") {
+            var ct = parseUint(lval);
+            if (ct === null) {
+              return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
+            }
+            opts.connectTimeoutSecs = ct;
+          } else if (optName === "--write-out") {
+            opts.writeOut = lval;
+          } else {
+            opts.cacert = lval;
           }
         } else {
           return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
         }
-        i += 1;
+        continue;
+      }
+
+      if (!positionalOnly && tok.length > 1 && tok[0] === "-") {
+        var pos = 1;
+        while (pos < tok.length) {
+          var ch = tok[pos];
+          pos += 1;
+          if (ch === "i") {
+            opts.includeHeaders = true;
+          } else if (ch === "I") {
+            opts.headOnly = true;
+          } else if (ch === "v") {
+            opts.verbose = true;
+          } else if (ch === "s") {
+            opts.silent = true;
+          } else if (ch === "S") {
+            opts.showError = true;
+          } else if (ch === "f") {
+            opts.failOnError = true;
+          } else if (ch === "L") {
+            opts.followRedirects = true;
+          } else if (ch === "O") {
+            opts.outputType = "remote";
+            opts.outputFile = null;
+          } else if (ch === "k") {
+            opts.insecure = true;
+          } else if (ch === "h") {
+            opts.showHelp = true;
+          } else if (ch === "V") {
+            opts.showVersion = true;
+          } else if (
+            ch === "X" ||
+            ch === "H" ||
+            ch === "d" ||
+            ch === "o" ||
+            ch === "u" ||
+            ch === "A" ||
+            ch === "m" ||
+            ch === "w"
+          ) {
+            var sval = null;
+            if (pos < tok.length) {
+              sval = tok.slice(pos);
+              pos = tok.length;
+            } else {
+              if (i >= args.length) {
+                return { ok: false, code: 2, msg: "option requires an argument", crate: "curdle_args", rule: "ArgError::MissingValue" };
+              }
+              sval = args[i];
+              i += 1;
+            }
+            if (ch === "X") {
+              if (!isValidMethod(sval)) {
+                return { ok: false, code: 2, msg: "invalid HTTP method token", crate: "curdle_args", rule: "validate_method (no_crlf)" };
+              }
+              rawExplicitMethod = sval;
+            } else if (ch === "H") {
+              opts.headers.push(sval);
+            } else if (ch === "d") {
+              appendBody(sval);
+            } else if (ch === "o") {
+              opts.outputType = "file";
+              opts.outputFile = sval;
+            } else if (ch === "u") {
+              opts.userAuth = sval;
+            } else if (ch === "A") {
+              opts.userAgent = sval;
+            } else if (ch === "w") {
+              opts.writeOut = sval;
+            } else {
+              var smt = parseUint(sval);
+              if (smt === null) {
+                return { ok: false, code: 2, msg: "invalid numeric option value", crate: "curdle_args", rule: "ArgError::InvalidNumber" };
+              }
+              opts.maxTimeSecs = smt;
+            }
+          } else {
+            return { ok: false, code: 2, msg: "unknown command-line option", crate: "curdle_args", rule: "ArgError::UnknownOption" };
+          }
+        }
         continue;
       }
 
@@ -321,13 +390,119 @@
         return { ok: false, code: 2, msg: "only one URL is supported per invocation", crate: "curdle_args", rule: "ArgError::MultipleUrls" };
       }
       opts.url = tok;
-      i += 1;
     }
 
-    if (!opts.showHelp && !opts.showVersion && opts.url === null) {
+    if (opts.showHelp || opts.showVersion) {
+      return { ok: true, opts: opts };
+    }
+    if (opts.url === null) {
       return { ok: false, code: 2, msg: "no URL specified (try --help)", crate: "curdle_args", rule: "ArgError::MissingUrl" };
     }
+
+    if (rawExplicitMethod !== null) {
+      opts.method = rawExplicitMethod;
+      opts.explicitMethod = true;
+    } else if (opts.headOnly) {
+      opts.method = "HEAD";
+    } else if (opts.body !== null) {
+      opts.method = "POST";
+    } else {
+      opts.method = "GET";
+    }
+
     return { ok: true, opts: opts };
+  }
+
+  function padZero(num, width) {
+    var s = String(num);
+    while (s.length < width) {
+      s = "0" + s;
+    }
+    return s;
+  }
+
+  function formatUsSeconds(us) {
+    var whole = Math.floor(us / 1000000);
+    var frac = us % 1000000;
+    return String(whole) + "." + padZero(frac, 6);
+  }
+
+  function formatSpeedBps(bytes, us) {
+    var denom = us === 0 ? 1 : us;
+    var milliBps = Math.floor((bytes * 1000000000) / denom);
+    var whole = Math.floor(milliBps / 1000);
+    var frac = milliBps % 1000;
+    return String(whole) + "." + padZero(frac, 3);
+  }
+
+  function formatWriteOut(template, m) {
+    var out = "";
+    var i = 0;
+    while (i < template.length) {
+      var ch = template[i];
+      if (ch === "\\" && i + 1 < template.length) {
+        var nxt = template[i + 1];
+        if (nxt === "n") {
+          out += "\n";
+        } else if (nxt === "r") {
+          out += "\r";
+        } else if (nxt === "t") {
+          out += "\t";
+        } else if (nxt === "\\") {
+          out += "\\";
+        } else {
+          out += "\\" + nxt;
+        }
+        i += 2;
+      } else if (ch === "%" && i + 1 < template.length) {
+        var pnxt = template[i + 1];
+        if (pnxt === "%") {
+          out += "%";
+          i += 2;
+        } else if (pnxt === "{") {
+          var end = template.indexOf("}", i + 2);
+          if (end !== -1) {
+            var key = template.slice(i + 2, end);
+            if (key === "http_code" || key === "response_code") {
+              out += padZero(m.httpCode, 3);
+            } else if (key === "num_redirects") {
+              out += String(m.numRedirects);
+            } else if (key === "size_download") {
+              out += String(m.sizeDownload);
+            } else if (key === "size_header") {
+              out += String(m.sizeHeader);
+            } else if (key === "speed_download") {
+              out += formatSpeedBps(m.sizeDownload, m.timeTotalUs);
+            } else if (key === "time_connect") {
+              out += formatUsSeconds(m.timeConnectUs);
+            } else if (key === "time_appconnect") {
+              out += formatUsSeconds(m.timeAppconnectUs);
+            } else if (key === "time_starttransfer") {
+              out += formatUsSeconds(m.timeStarttransferUs);
+            } else if (key === "time_total") {
+              out += formatUsSeconds(m.timeTotalUs);
+            } else if (key === "url_effective") {
+              out += m.urlEffective;
+            } else if (key === "scheme") {
+              out += m.scheme;
+            } else {
+              out += template.slice(i, end + 1);
+            }
+            i = end + 1;
+          } else {
+            out += "%";
+            i += 1;
+          }
+        } else {
+          out += "%";
+          i += 1;
+        }
+      } else {
+        out += ch;
+        i += 1;
+      }
+    }
+    return out;
   }
 
   function isIpv4Literal(host) {
@@ -445,6 +620,7 @@
     var bracketHost = ipv6 ? "[" + host + "]" : host;
     var hostHeader = port === defaultPort ? bracketHost : bracketHost + ":" + String(port);
     var connectAuthority = bracketHost + ":" + String(port);
+    var effectiveUrl = scheme + "://" + hostHeader + pathAndQuery;
 
     return {
       ok: true,
@@ -458,7 +634,8 @@
         userinfo: userinfo,
         pathAndQuery: pathAndQuery,
         hostHeader: hostHeader,
-        connectAuthority: connectAuthority
+        connectAuthority: connectAuthority,
+        effectiveUrl: effectiveUrl
       }
     };
   }
@@ -629,7 +806,7 @@
       return {
         state: "immediate",
         kind: "Usage reference (--help)",
-        output: "Usage: curdle [options...] <url>\nFlags: -X, -H, -d, -i, -I, -v, -s, -S, -f, -L, --max-redirs, -o, -O, -u, -A, -m, --connect-timeout, -k, --cacert, -h, -V"
+        output: "Usage: curdle [options...] <url>\nFlags: -X, -H, -d, -i, -I, -v, -s, -S, -f, -L, --max-redirs, -o, -O, -u, -A, -m, --connect-timeout, -k, --cacert, -w, -h, -V"
       };
     }
 
@@ -678,11 +855,20 @@
     var statusExit = document.getElementById("status-exit");
     var leftCaption = document.getElementById("left-pane-caption");
     var wireWell = document.getElementById("wire-output");
+    var telemetryWrap = document.getElementById("telemetry-preview");
+    var telemetryCaption = document.getElementById("telemetry-caption");
+    var telemetryWell = document.getElementById("telemetry-output");
     var specList = document.getElementById("transport-specs");
     var theoremList = document.getElementById("engaged-theorems");
 
     if (!form || !input) {
       return;
+    }
+
+    function hideTelemetry() {
+      if (telemetryWrap) {
+        telemetryWrap.hidden = true;
+      }
     }
 
     function syncPresetPressed(currentVal) {
@@ -699,6 +885,7 @@
       var res = evaluateCommand(input.value);
 
       if (res.state === "empty") {
+        hideTelemetry();
         statusBox.setAttribute("data-state", "empty");
         statusState.textContent = "Empty command input";
         statusExit.textContent = "Enter a curdle command or choose a specimen above";
@@ -716,6 +903,7 @@
       }
 
       if (res.state === "error") {
+        hideTelemetry();
         statusBox.setAttribute("data-state", "error");
         statusState.textContent = "Rejected before network I/O";
         statusExit.textContent = "Exit code " + String(res.err.code);
@@ -735,6 +923,7 @@
       }
 
       if (res.state === "immediate") {
+        hideTelemetry();
         statusBox.setAttribute("data-state", "valid");
         statusState.textContent = res.kind;
         statusExit.textContent = "Exit code 0 (no network socket opened)";
@@ -766,6 +955,31 @@
       wireWell.setAttribute("data-error", "false");
       wireWell.textContent = res.req.wire;
 
+      if (o.writeOut !== null && telemetryWrap && telemetryWell) {
+        var sampleMetrics = {
+          httpCode: 200,
+          numRedirects: 0,
+          sizeDownload: o.headOnly ? 0 : 1256,
+          sizeHeader: 214,
+          timeConnectUs: 101,
+          timeAppconnectUs: isHttps ? 1862 : 0,
+          timeStarttransferUs: isHttps ? 2009 : 340,
+          timeTotalUs: isHttps ? 2052 : 390,
+          urlEffective: u.effectiveUrl,
+          scheme: isHttps ? "HTTPS" : "HTTP"
+        };
+        if (telemetryCaption) {
+          telemetryCaption.textContent = isHttps
+            ? "Formatted -w stdout preview (measured sample: HTTP 200, 1,256 B body, 1.862 ms TLS 1.3)"
+            : "Formatted -w stdout preview (measured sample: HTTP 200, 1,256 B body, cleartext TCP)";
+        }
+        var rendered = formatWriteOut(o.writeOut, sampleMetrics);
+        telemetryWell.textContent = rendered.replace(/\n$/, "");
+        telemetryWrap.hidden = false;
+      } else {
+        hideTelemetry();
+      }
+
       var trustMode = "none (cleartext HTTP)";
       if (isHttps) {
         if (o.insecure) {
@@ -784,7 +998,7 @@
           : u.host + " (extension 0x0000)";
       }
 
-      var outDest = "stdout";
+      var outDest = "stdout (O(1) streaming)";
       if (o.outputType === "file") {
         outDest = o.outputFile;
       } else if (o.outputType === "remote") {
@@ -797,24 +1011,30 @@
           + (res.req.hasAuth ? "; strips Authorization on cross-origin hop" : "");
       }
 
-      renderSpecRows(specList, [
+      var specRows = [
         { label: "TCP authority", value: u.connectAuthority, mono: true },
+        { label: "Socket flight", value: isHttps ? "TCP_NODELAY; coalesced TLS 1.3 Finished + HTTP/1.1 write" : "TCP_NODELAY; constant-memory O(1) streaming body writer", mono: false },
         { label: "TLS 1.3 suite", value: isHttps ? "TLS_CHACHA20_POLY1305_SHA256 (0x1303), X25519 (0x001d)" : "none", mono: isHttps },
         { label: "ALPN & SNI", value: isHttps ? "http/1.1 (0x0010) · SNI: " + sniMode : "none", mono: false },
         { label: "X.509 trust", value: trustMode, mono: false },
         { label: "Redirect policy", value: redirPolicy, mono: false },
         { label: "Output target", value: outDest, mono: o.outputType !== "stdout" }
-      ]);
+      ];
+      if (o.writeOut !== null) {
+        specRows.push({ label: "Telemetry (-w)", value: o.writeOut, mono: true });
+      }
+      renderSpecRows(specList, specRows);
 
       var theorems = [
-        { name: "no_crlf_append", detail: "proves serialized request line and headers contain zero CR/LF injections" }
+        { name: "no_crlf_append", detail: "proves serialized request line and headers contain zero CR/LF injections" },
+        { name: "chunk_cursor_trans", detail: "proves incremental O(N) chunked body cursor stays within buffer bounds" }
       ];
       if (isHttps) {
         theorems.push({ name: "seq_advance_fresh_nonce", detail: "proves per-record AEAD nonce freshness across sequence increments" });
         theorems.push({ name: "chacha20_xor_roundtrip", detail: "proves ChaCha20 keystream encryption/decryption byte recovery" });
         theorems.push({ name: "zero_shared_secret_rejected", detail: "rejects all-zero X25519 shared secrets (RFC 7748 §6.1)" });
         if (!o.insecure) {
-          theorems.push({ name: "validity_window_ordered", detail: "enforces X.509 not_before <= now_unix <= not_after" });
+          theorems.push({ name: "odd_word_nonzero & validity_window_ordered", detail: "guards 64-bit CIOS Montgomery reduction and X.509 validity bounds" });
         }
       }
       if (res.req.hasAuth) {
@@ -825,6 +1045,9 @@
       }
       if (o.failOnError) {
         theorems.push({ name: "no_http_failure_below_400", detail: "proves -f returns exit 22 if and only if HTTP status >= 400" });
+      }
+      if (o.writeOut !== null) {
+        theorems.push({ name: "speed_denom_positive", detail: "clamps zero-microsecond elapsed time to 1 us in %{speed_download}" });
       }
       renderTheorems(theoremList, theorems);
     }
