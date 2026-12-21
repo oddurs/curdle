@@ -15,6 +15,7 @@ use curdle_x509::{
     ParsedCert, PublicKey, X509Error, parse_certificate, parse_ipv4_octets, parse_ipv6_octets,
     verify_server_cert_chain, verify_tls13_signature,
 };
+ghost { from native.List use get_or };
 
 pub const CONTENT_CHANGE_CIPHER_SPEC: u8 = 20;
 pub const CONTENT_ALERT: u8 = 21;
@@ -54,16 +55,12 @@ pub enum TlsError {
 fn copy_slice(bytes: &[u8]) -> Vec<u8>
     ensures { length result ≡ length bytes.now }
 {
-    let mut out = Vec::new();
-    out.extend_from_bytes(bytes);
-    out
+    let mut out = Vec::new(); out.extend_from_bytes(bytes); out
 }
 
 fn read_u16_be(buf: &[u8], pos: usize) -> u16
     requires { pos + 2 ≤ length buf.now }
-{
-    u16::from_be_bytes([buf[pos], buf[pos + 1]])
-}
+{ u16::from_be_bytes([buf[pos], buf[pos + 1]]) }
 
 fn read_u24_be(buf: &[u8], pos: usize) -> usize
     requires { pos + 3 ≤ length buf.now }
@@ -82,11 +79,7 @@ fn copy_32(bytes: &[u8], start: usize) -> [u8; 32]
 }
 
 fn strip_brackets(raw: &[u8]) -> &[u8] {
-    if raw.len() >= 2 && raw[0] == b'[' && raw[raw.len() - 1] == b']' {
-        &raw[1..raw.len() - 1]
-    } else {
-        raw
-    }
+    if raw.len() >= 2 && raw[0] == b'[' && raw[raw.len() - 1] == b']' { &raw[1..raw.len() - 1] } else { raw }
 }
 
 fn validate_host_bytes(host: &[u8]) -> bool
@@ -95,8 +88,7 @@ fn validate_host_bytes(host: &[u8]) -> bool
     if host.is_empty() || host.len() > 253 { return false; }
     let mut i: usize = 0;
     'scan: while i < host.len() {
-        let b = host[i];
-        if b <= 0x20 || b >= 0x7f { return false; }
+        if host[i] <= 0x20 || host[i] >= 0x7f { return false; }
         i += 1;
     }
     true
@@ -128,12 +120,8 @@ impl TrafficCipher {
     pub fn from_traffic_secret(secret: &[u8; 32]) -> Result<TrafficCipher, TlsError>
         ensures { elim result [ Ok c ↦ c.seq ≡ 0 | Err _ ↦ ⊤ ] }
     {
-        let Some(key) = hkdf_expand_label_32(secret, b"key", &[]) else {
-            return Err(TlsError::KeyDerivationFailed);
-        };
-        let Some(iv) = hkdf_expand_label_12(secret, b"iv", &[]) else {
-            return Err(TlsError::KeyDerivationFailed);
-        };
+        let Some(key) = hkdf_expand_label_32(secret, b"key", &[]) else { return Err(TlsError::KeyDerivationFailed); };
+        let Some(iv) = hkdf_expand_label_12(secret, b"iv", &[]) else { return Err(TlsError::KeyDerivationFailed); };
         Ok(TrafficCipher { key, iv, seq: 0 })
     }
 
@@ -315,11 +303,19 @@ fn parse_server_hello_exts(exts: &[u8]) -> Result<[u8; 32], TlsError> {
     Ok(server_pub)
 }
 
+fn is_downgrade_random(r: &[u8; 32]) -> bool
+    ensures { result ≡ specs.is_downgrade_tail8 (get_or r.now 24 0) (get_or r.now 25 0) (get_or r.now 26 0) (get_or r.now 27 0) (get_or r.now 28 0) (get_or r.now 29 0) (get_or r.now 30 0) (get_or r.now 31 0) }
+{
+    (((r[24] ^ 0x44) | (r[25] ^ 0x4f)) | ((r[26] ^ 0x57) | (r[27] ^ 0x4e)))
+        | (((r[28] ^ 0x47) | (r[29] ^ 0x52)) | ((r[30] ^ 0x44) | (r[31] & 0xfe))) == 0
+}
+
 fn parse_server_hello(body: &[u8], expected_sid: &[u8; 32]) -> Result<[u8; 32], TlsError> {
     if body.len() < 38 { return Err(TlsError::InvalidHandshake); }
     if body[0] != 0x03 || body[1] != 0x03 { return Err(TlsError::UnsupportedVersion); }
     let srv_rand = copy_32(body, 2);
     if ct_eq_32(&srv_rand, &HRR_RANDOM) { return Err(TlsError::HelloRetryUnsupported); }
+    if is_downgrade_random(&srv_rand) { return Err(TlsError::UnsupportedVersion); }
     if (body[34] as usize) != 32 || body.len() < 72 || &body[35..67] != &expected_sid[..] {
         return Err(TlsError::InvalidHandshake);
     }
@@ -843,6 +839,13 @@ MVpfNVrZ\n-----END CERTIFICATE-----\n";
     let mut k: usize = 0;
     while k < 32 && 6 + k < hrr_msg.len() { hrr_msg[6 + k] = HRR_RANDOM[k]; k += 1; }
     assert!(hrr_hs.process_server_record(&sh_hdr, &hrr_msg, &roots).err() == Some(TlsError::HelloRetryUnsupported));
+    let (mut dg12_hs, mut dg11_hs, mut dg_msg) = (hs.clone(), hs.clone(), sh_hs.clone());
+    let dg_tail: [u8; 8] = [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01];
+    k = 0;
+    while k < 8 && 30 + k < dg_msg.len() { dg_msg[30 + k] = dg_tail[k]; k += 1; }
+    assert!(dg12_hs.process_server_record(&sh_hdr, &dg_msg, &roots).err() == Some(TlsError::UnsupportedVersion));
+    if 37 < dg_msg.len() { dg_msg[37] = 0x00; }
+    assert!(dg11_hs.process_server_record(&sh_hdr, &dg_msg, &roots).err() == Some(TlsError::UnsupportedVersion));
 
     assert!(matches!(hs.process_server_record(&sh_hdr, &sh_hs, &roots).unwrap(), HandshakeStep::NeedMore));
     let ccs_hdr: [u8; 5] = [CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01];

@@ -8,7 +8,8 @@ from Rattle.curdle_chacha_poly.crate.needs use
     chacha20_xor-blocks-preserved-goal, chacha20_xor-bytes-preserved-goal, ct_eq_16-returns-goal,
     open_in_place-returns-goal, poly1305_mul_step-prove-goal, read_le-returns-goal
 from Rattle.curdle_chacha_poly.specs use
-    IsChaCha20Xor, LimbsValid, add_words, chacha20_block, keystream_byte, of_little_endian, rounds
+    IsChaCha20Xor, LimbsValid, add_words, chacha20_block, keystream_byte, of_little_endian,
+    poly1305_step_congruent, rounds
 from native.Bits use bit_laws, digit_laws
 from native.Bool use eqb
 from native.Decide use dec_lt
@@ -21,7 +22,9 @@ from std.Logic use inl, inr
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub ruleset default_tactic = (auto, with_elements, with_lists, elements, lengths, bit_laws, digit_laws)
+pub ruleset default_tactic =
+    (auto, with_elements, with_lists, elements, lengths, bit_laws, digit_laws,
+     poly1305_step_congruent)
 
 take4_drop : (xs : List ℕ) (off : ℕ)
     → off + 4 ≤ length xs

@@ -31,14 +31,14 @@ impl Model for Fe {
 
 #[inline(always)]
 fn fe_zero() -> Fe
-    ensures { specs.FeValid result }
+    ensures { specs.FeValid result × (specs.fe_eval result ≡ 0) }
 {
     Fe { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 }
 }
 
 #[inline(always)]
 fn fe_one() -> Fe
-    ensures { specs.FeValid result }
+    ensures { specs.FeValid result × (specs.fe_eval result ≡ 1) }
 {
     Fe { l0: 1, l1: 0, l2: 0, l3: 0, l4: 0 }
 }
@@ -64,7 +64,10 @@ fn fe_carry(t0: u128, t1: u128, t2: u128, t3: u128, t4: u128) -> Fe
     requires {
         (t0 < 2 ^ 115) × (t1 < 2 ^ 115) × (t2 < 2 ^ 115) × (t3 < 2 ^ 115) × (t4 < 2 ^ 115)
     }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × (result ≡ specs.spec_fe_carry t0 t1 t2 t3 t4)
+    }
 {
     let c0 = t0 >> 51;
     let u0 = (t0 & MASK51_128) as u64;
@@ -171,7 +174,10 @@ pub fn fe_to_bytes(a: Fe) -> [u8; 32]
 #[inline(always)]
 fn fe_add(a: Fe, b: Fe) -> Fe
     requires { specs.FeValid a × specs.FeValid b }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × (specs.fe_eval result % specs.P25519 ≡ (specs.fe_eval a + specs.fe_eval b) % specs.P25519)
+    }
 {
     fe_carry(
         (a.l0 + b.l0) as u128,
@@ -185,7 +191,10 @@ fn fe_add(a: Fe, b: Fe) -> Fe
 #[inline(always)]
 fn fe_sub(a: Fe, b: Fe) -> Fe
     requires { specs.FeValid a × specs.FeValid b }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × ((specs.fe_eval result + specs.fe_eval b) % specs.P25519 ≡ specs.fe_eval a % specs.P25519)
+    }
 {
     // Add 4*p = (4*2^51 - 76) + sum_{i=1..4} (4*2^51 - 4)*2^(51*i) so every limb > 2^52 > b.li.
     const BIAS0: u64 = 0x001f_ffff_ffff_ffb4; // 4 * 2^51 - 76
@@ -202,7 +211,7 @@ fn fe_sub(a: Fe, b: Fe) -> Fe
 #[inline(always)]
 fn mul_limb(x: u64, y: u64) -> u128
     requires { (x < 2 ^ 52) × (y < 2 ^ 52) }
-    ensures { result < 2 ^ 104 }
+    ensures { (result < 2 ^ 104) × (result ≡ x * y) }
 {
     (x as u128) * (y as u128)
 }
@@ -210,7 +219,7 @@ fn mul_limb(x: u64, y: u64) -> u128
 #[inline(always)]
 fn mul_limb19(x: u64, y: u64) -> u128
     requires { (x < 2 ^ 52) × (y < 2 ^ 52) }
-    ensures { result < 19 * (2 ^ 104) }
+    ensures { (result < 19 * (2 ^ 104)) × (result ≡ x * y * 19) }
 {
     mul_limb(x, y) * 19
 }
@@ -218,7 +227,10 @@ fn mul_limb19(x: u64, y: u64) -> u128
 #[inline(always)]
 fn fe_mul(a: Fe, b: Fe) -> Fe
     requires { specs.FeValid a × specs.FeValid b }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × (specs.fe_eval result % specs.P25519 ≡ specs.fe_eval a * specs.fe_eval b % specs.P25519)
+    }
 {
     let t0 = mul_limb(a.l0, b.l0)
         + mul_limb19(a.l1, b.l4)
@@ -252,7 +264,10 @@ fn fe_mul(a: Fe, b: Fe) -> Fe
 #[inline(always)]
 fn fe_sq(a: Fe) -> Fe
     requires { specs.FeValid a }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × (specs.fe_eval result % specs.P25519 ≡ specs.fe_eval a * specs.fe_eval a % specs.P25519)
+    }
 {
     fe_mul(a, a)
 }
@@ -260,7 +275,10 @@ fn fe_sq(a: Fe) -> Fe
 #[inline(always)]
 fn fe_mul_a24(a: Fe) -> Fe
     requires { specs.FeValid a }
-    ensures { specs.FeValid result }
+    ensures {
+        specs.FeValid result
+        × (specs.fe_eval result % specs.P25519 ≡ specs.fe_eval a * 121665 % specs.P25519)
+    }
 {
     const A24: u128 = 121665;
     fe_carry(
