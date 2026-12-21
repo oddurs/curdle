@@ -1,0 +1,48 @@
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.curdle_spec.specs.BytePredicates use
+    ascii_lower_byte, eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, no_crlf_append,
+    safe_filename_bytes
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub from Rattle.curdle_spec.specs.BytePredicates use
+    ascii_lower_byte, ascii_lower_list, eq_ascii_ci, eq_ascii_ci_refl, is_no_crlf_byte,
+    is_safe_filename_byte, no_crlf, no_crlf_append, safe_filename_bytes
+
+pub no_crlf_snoc :
+    (xs : List ℕ) (b : ℕ) → no_crlf xs ≡ true → is_no_crlf_byte b ≡ true → no_crlf (xs ++ [ b ]) ≡ true
+no_crlf_snoc xs b hxs hb = no_crlf_append xs [ b ] hxs (grind hb)
+
+pub no_crlf_at :
+    (xs : List ℕ) (i b : ℕ) → no_crlf xs ≡ true → get_elem? xs i ≡ some b → is_no_crlf_byte b ≡ true
+no_crlf_at [] _ _ _ h = absurd (grind h)
+no_crlf_at (x ∷ _) zero b hx h = grind (hx, h)
+no_crlf_at (x ∷ xs) (suc i) b hx h = no_crlf_at xs i b (grind hx) h
+
+pub safe_filename_append :
+    (xs ys : List ℕ)
+    → safe_filename_bytes xs ≡ true
+    → safe_filename_bytes ys ≡ true
+    → safe_filename_bytes (xs ++ ys) ≡ true
+safe_filename_append [] _ _ hy = hy
+safe_filename_append (x ∷ xs) ys hx hy = grind (safe_filename_append xs ys)
+
+pub safe_filename_snoc :
+    (xs : List ℕ) (b : ℕ)
+    → safe_filename_bytes xs ≡ true
+    → is_safe_filename_byte b ≡ true
+    → safe_filename_bytes (xs ++ [ b ]) ≡ true
+safe_filename_snoc xs b hxs hb = safe_filename_append xs [ b ] hxs (grind hb)
+
+pub eq_ascii_ci_diff_len :
+    (xs ys : List ℕ) → length xs ≢ length ys → eq_ascii_ci xs ys ≡ false
+eq_ascii_ci_diff_len [] [] hne = absurd (hne refl)
+eq_ascii_ci_diff_len [] (_ ∷ _) _ = refl
+eq_ascii_ci_diff_len (_ ∷ _) [] _ = refl
+eq_ascii_ci_diff_len (_ ∷ xs) (_ ∷ ys) hne =
+    let tail_ne : length xs ≢ length ys = λ e. hne (omega only e) in
+    grind (eq_ascii_ci_diff_len xs ys tail_ne)

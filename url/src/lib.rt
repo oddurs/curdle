@@ -1,0 +1,875 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified HTTP/HTTPS URL parser, origin comparator, redirect resolver, and `-O` basename extractor.
+
+use curdle_encoding::{ascii_lower, eq_ignore_ascii_case, format_u64_decimal, parse_u16_decimal};
+
+ghost { from native.List use get_elem? };
+ghost {
+    from Rattle.curdle_spec.specs.BytePredicates use
+        eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, safe_filename_bytes
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+impl Scheme {
+    pub fn default_port(self) -> u16
+        ensures { (result ≡ 80) ⊎ (result ≡ 443) }
+    {
+        match self {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        }
+    }
+
+    pub fn is_https(self) -> bool {
+        match self {
+            Scheme::Http => false,
+            Scheme::Https => true,
+        }
+    }
+}
+
+#[derive(Clone, Drop)]
+pub struct ParsedUrl {
+    pub scheme: Scheme,
+    pub userinfo: Option<Vec<u8>>,
+    pub host: Vec<u8>,
+    pub ipv6_literal: bool,
+    pub port: u16,
+    pub path_and_query: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum UrlError {
+    Empty,
+    UnsupportedScheme,
+    MissingHost,
+    InvalidPort,
+    InvalidIpv6,
+    ControlByte,
+}
+
+#[inline]
+fn is_control_byte(b: u8) -> bool
+    ensures { (result ≡ false) → (is_no_crlf_byte b ≡ true) }
+{
+    b <= 0x20 || b == 0x7f
+}
+
+fn has_control_byte(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'scan: while i < len {
+        if is_control_byte(bytes[i]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline]
+fn push_crlf_free(v: &mut Vec<u8>, b: u8)
+    requires { is_no_crlf_byte b ≡ true }
+    ensures {
+        (length v.new ≡ length v.old + 1)
+        × (no_crlf v.old ≡ true → no_crlf v.new ≡ true)
+    }
+{
+    v.push(b);
+}
+
+#[inline]
+fn push_pq_byte(v: &mut Vec<u8>, b: u8)
+    requires { is_no_crlf_byte b ≡ true }
+    ensures {
+        (no_crlf v.old ≡ true → no_crlf v.new ≡ true)
+        × ((get_elem? v.old 0 ≡ Some 47) → (get_elem? v.new 0 ≡ Some 47))
+    }
+{
+    v.push(b);
+}
+
+fn start_slash() -> Vec<u8>
+    ensures {
+        (get_elem? result 0 ≡ Some 47)
+        × (no_crlf result ≡ true)
+    }
+{
+    let mut v = Vec::new();
+    v.push(b'/');
+    v
+}
+
+fn extend_pq_checked(v: &mut Vec<u8>, bytes: &[u8]) -> Result<(), UrlError>
+    requires { (get_elem? v.old 0 ≡ Some 47) × (no_crlf v.old ≡ true) }
+    ensures { (get_elem? v.new 0 ≡ Some 47) × (no_crlf v.new ≡ true) }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = bytes[i];
+        if is_control_byte(b) {
+            return Err(UrlError::ControlByte);
+        }
+        push_pq_byte(v, b);
+        i += 1;
+    }
+    Ok(())
+}
+
+fn copy_checked_no_ctrl(bytes: &[u8]) -> Result<Vec<u8>, UrlError>
+    ensures {
+        elim result [
+            Ok v ↦ no_crlf v ≡ true
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = bytes[i];
+        if is_control_byte(b) {
+            return Err(UrlError::ControlByte);
+        }
+        push_crlf_free(&mut out, b);
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn copy_raw_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_bytes(bytes);
+    out
+}
+
+#[inline]
+fn lower_non_ctrl(b: u8) -> u8
+    requires { is_no_crlf_byte b ≡ true }
+    ensures { is_no_crlf_byte result ≡ true }
+{
+    ascii_lower(b)
+}
+
+fn lower_host_nonempty(slice: &[u8]) -> Result<Vec<u8>, UrlError>
+    ensures {
+        elim result [
+            Ok h ↦ (1 ≤ length h) × (no_crlf h ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let len = slice.len();
+    if len == 0 {
+        return Err(UrlError::MissingHost);
+    }
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = slice[i];
+        if is_control_byte(b) {
+            return Err(UrlError::ControlByte);
+        }
+        let lo = lower_non_ctrl(b);
+        push_crlf_free(&mut out, lo);
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[inline]
+fn is_ipv6_char(b: u8) -> bool {
+    (b >= b'0' && b <= b'9')
+        || (b >= b'a' && b <= b'f')
+        || (b >= b'A' && b <= b'F')
+        || b == b':'
+        || b == b'.'
+}
+
+fn parse_ipv6_inner(inner: &[u8]) -> Result<Vec<u8>, UrlError>
+    ensures {
+        elim result [
+            Ok h ↦ (1 ≤ length h) × (no_crlf h ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let len = inner.len();
+    if len == 0 {
+        return Err(UrlError::InvalidIpv6);
+    }
+    let mut out = Vec::new();
+    let mut has_colon = false;
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = inner[i];
+        if is_control_byte(b) {
+            return Err(UrlError::ControlByte);
+        }
+        if !is_ipv6_char(b) {
+            return Err(UrlError::InvalidIpv6);
+        }
+        if b == b':' {
+            has_colon = true;
+        }
+        let lo = lower_non_ctrl(b);
+        push_crlf_free(&mut out, lo);
+        i += 1;
+    }
+    if !has_colon {
+        return Err(UrlError::InvalidIpv6);
+    }
+    Ok(out)
+}
+
+fn parse_port_nonzero(slice: &[u8]) -> Result<u16, UrlError>
+    ensures {
+        elim result [
+            Ok p ↦ 1 ≤ p
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    if has_control_byte(slice) {
+        return Err(UrlError::ControlByte);
+    }
+    let Some(p) = parse_u16_decimal(slice) else {
+        return Err(UrlError::InvalidPort);
+    };
+    if p == 0 {
+        return Err(UrlError::InvalidPort);
+    }
+    Ok(p)
+}
+
+fn strip_fragment(raw: &[u8]) -> &[u8] {
+    let len = raw.len();
+    let mut i: usize = 0;
+    'find: while i < len {
+        if raw[i] == b'#' {
+            return &raw[..i];
+        }
+        i += 1;
+    }
+    raw
+}
+
+fn find_byte(bytes: &[u8], needle: u8) -> Option<usize>
+    ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'find: while i < len {
+        if bytes[i] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rfind_byte(bytes: &[u8], needle: u8) -> Option<usize>
+    ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
+{
+    let mut i: usize = bytes.len();
+    'find: while i > 0 {
+        i -= 1;
+        if bytes[i] == needle {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_authority_end(bytes: &[u8]) -> usize
+    ensures { result ≤ length bytes.now }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'find: while i < len {
+        let b = bytes[i];
+        if b == b'/' || b == b'?' {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+fn find_colon_before_hier(bytes: &[u8]) -> Option<usize>
+    ensures { elim result [ Some idx ↦ idx < length bytes.now | None ↦ ⊤ ] }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'find: while i < len {
+        let b = bytes[i];
+        if b == b'/' || b == b'?' {
+            return None;
+        }
+        if b == b':' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn parse_url(raw: &[u8]) -> Result<ParsedUrl, UrlError>
+    ensures {
+        elim result [
+            Ok u ↦
+                (1 ≤ length u.host)
+                × (1 ≤ u.port)
+                × (get_elem? u.path_and_query 0 ≡ Some 47)
+                × (no_crlf u.host ≡ true)
+                × (no_crlf u.path_and_query ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    if raw.is_empty() {
+        return Err(UrlError::Empty);
+    }
+    let work = strip_fragment(raw);
+    if work.is_empty() {
+        return Err(UrlError::Empty);
+    }
+    if has_control_byte(work) {
+        return Err(UrlError::ControlByte);
+    }
+
+    let mut scheme = Scheme::Http;
+    let mut rest = work;
+    if let Some(c_idx) = find_colon_before_hier(work) {
+        if work.len() - c_idx >= 3 && work[c_idx + 1] == b'/' && work[c_idx + 2] == b'/' {
+            let prefix = &work[..c_idx];
+            if eq_ignore_ascii_case(prefix, b"http") {
+                scheme = Scheme::Http;
+            } else if eq_ignore_ascii_case(prefix, b"https") {
+                scheme = Scheme::Https;
+            } else {
+                return Err(UrlError::UnsupportedScheme);
+            }
+            rest = &work[(c_idx + 3)..];
+        }
+    }
+
+    let auth_end = find_authority_end(rest);
+    let authority = &rest[..auth_end];
+    let tail = &rest[auth_end..];
+
+    let mut pq = start_slash();
+    if !tail.is_empty() {
+        if tail[0] == b'/' {
+            extend_pq_checked(&mut pq, &tail[1..])?;
+        } else {
+            extend_pq_checked(&mut pq, tail)?;
+        }
+    }
+
+    if authority.is_empty() {
+        return Err(UrlError::MissingHost);
+    }
+
+    let (userinfo, hostport) = match rfind_byte(authority, b'@') {
+        Some(at_idx) => {
+            let ui = copy_checked_no_ctrl(&authority[..at_idx])?;
+            (Some(ui), &authority[(at_idx + 1)..])
+        }
+        None => (None, authority),
+    };
+
+    if hostport.is_empty() {
+        return Err(UrlError::MissingHost);
+    }
+
+    if hostport[0] == b'[' {
+        let Some(close_idx) = find_byte(hostport, b']') else {
+            return Err(UrlError::InvalidIpv6);
+        };
+        if close_idx == 0 {
+            return Err(UrlError::InvalidIpv6);
+        }
+        let host = parse_ipv6_inner(&hostport[1..close_idx])?;
+        let port = if close_idx + 1 == hostport.len() {
+            scheme.default_port()
+        } else if hostport[close_idx + 1] == b':' {
+            parse_port_nonzero(&hostport[(close_idx + 2)..])?
+        } else {
+            return Err(UrlError::InvalidIpv6);
+        };
+        return Ok(ParsedUrl {
+            scheme,
+            userinfo,
+            host,
+            ipv6_literal: true,
+            port,
+            path_and_query: pq,
+        });
+    }
+
+    if find_byte(hostport, b'[').is_some() || find_byte(hostport, b']').is_some() {
+        return Err(UrlError::InvalidIpv6);
+    }
+
+    match find_byte(hostport, b':') {
+        None => {
+            let host = lower_host_nonempty(hostport)?;
+            let port = scheme.default_port();
+            Ok(ParsedUrl {
+                scheme,
+                userinfo,
+                host,
+                ipv6_literal: false,
+                port,
+                path_and_query: pq,
+            })
+        }
+        Some(c_idx) => {
+            if c_idx == 0 {
+                return Err(UrlError::MissingHost);
+            }
+            let after_colon = &hostport[(c_idx + 1)..];
+            if find_byte(after_colon, b':').is_some() {
+                return Err(UrlError::InvalidIpv6);
+            }
+            let host = lower_host_nonempty(&hostport[..c_idx])?;
+            let port = parse_port_nonzero(after_colon)?;
+            Ok(ParsedUrl {
+                scheme,
+                userinfo,
+                host,
+                ipv6_literal: false,
+                port,
+                path_and_query: pq,
+            })
+        }
+    }
+}
+
+#[inline]
+fn same_scheme(a: Scheme, b: Scheme) -> bool
+    ensures {
+        (result ≡ specs.scheme_eq a b)
+        × ((a ≢ b) → (result ≡ false))
+    }
+{
+    match a {
+        Scheme::Http => match b {
+            Scheme::Http => true,
+            Scheme::Https => false,
+        },
+        Scheme::Https => match b {
+            Scheme::Http => false,
+            Scheme::Https => true,
+        },
+    }
+}
+
+pub fn is_same_origin(a: &ParsedUrl, b: &ParsedUrl) -> bool
+    ensures { result ≡ specs.same_origin_spec a.now b.now }
+{
+    if !same_scheme(a.scheme, b.scheme) {
+        return false;
+    }
+    if a.port != b.port {
+        return false;
+    }
+    eq_ignore_ascii_case(&a.host, &b.host)
+}
+
+pub fn should_forward_auth(from: &ParsedUrl, to: &ParsedUrl) -> bool
+    ensures {
+        (result ≡ specs.same_origin_spec from.now to.now)
+        × ((from.now.scheme ≢ to.now.scheme) → (result ≡ false))
+        × ((from.now.port ≢ to.now.port) → (result ≡ false))
+        × ((eq_ascii_ci from.now.host to.now.host ≡ false) → (result ≡ false))
+    }
+{
+    if !same_scheme(from.scheme, to.scheme) {
+        return false;
+    }
+    if from.port != to.port {
+        return false;
+    }
+    eq_ignore_ascii_case(&from.host, &to.host)
+}
+
+fn normalize_path_and_query(raw_path: &[u8], query: &[u8]) -> Result<Vec<u8>, UrlError>
+    ensures {
+        elim result [
+            Ok pq ↦ (get_elem? pq 0 ≡ Some 47) × (no_crlf pq ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut segs: Vec<Vec<u8>> = Vec::new();
+    let mut trailing_slash = false;
+    let plen = raw_path.len();
+    let mut i: usize = 0;
+    'split: while i < plen {
+        if raw_path[i] == b'/' {
+            trailing_slash = true;
+            i += 1;
+            continue;
+        }
+        let seg_start = i;
+        'seg: while i < plen {
+            if raw_path[i] == b'/' {
+                break;
+            }
+            i += 1;
+        }
+        let seg = &raw_path[seg_start..i];
+        let ended_with_slash = i < plen;
+        if seg.len() == 1 && seg[0] == b'.' {
+            trailing_slash = true;
+        } else if seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.' {
+            let _ = segs.pop();
+            trailing_slash = true;
+        } else {
+            segs.push(copy_raw_bytes(seg));
+            trailing_slash = ended_with_slash;
+        }
+    }
+
+    let mut out = start_slash();
+    let slen = segs.len();
+    let mut k: usize = 0;
+    'emit: while k < slen {
+        if k > 0 {
+            push_pq_byte(&mut out, b'/');
+        }
+        extend_pq_checked(&mut out, &segs[k])?;
+        k += 1;
+    }
+    if slen > 0 && trailing_slash {
+        push_pq_byte(&mut out, b'/');
+    }
+    if !query.is_empty() {
+        extend_pq_checked(&mut out, query)?;
+    }
+    Ok(out)
+}
+
+fn split_path_query(pq: &[u8]) -> (&[u8], &[u8]) {
+    match find_byte(pq, b'?') {
+        Some(q_idx) => (&pq[..q_idx], &pq[q_idx..]),
+        None => (pq, &pq[pq.len()..]),
+    }
+}
+
+pub fn resolve_redirect(base: &ParsedUrl, location: &[u8]) -> Result<ParsedUrl, UrlError>
+    ensures {
+        elim result [
+            Ok u ↦
+                (1 ≤ length u.host)
+                × (1 ≤ u.port)
+                × (get_elem? u.path_and_query 0 ≡ Some 47)
+                × (no_crlf u.host ≡ true)
+                × (no_crlf u.path_and_query ≡ true)
+            | Err _ ↦ ⊤
+        ]
+    }
+{
+    if location.is_empty() {
+        return Err(UrlError::Empty);
+    }
+    let loc = strip_fragment(location);
+    if has_control_byte(loc) {
+        return Err(UrlError::ControlByte);
+    }
+
+    if loc.len() >= 2 && loc[0] == b'/' && loc[1] == b'/' {
+        let mut full = Vec::new();
+        if base.scheme.is_https() {
+            full.extend_from_bytes(b"https:");
+        } else {
+            full.extend_from_bytes(b"http:");
+        }
+        full.extend_from_bytes(loc);
+        let mut parsed = parse_url(&full)?;
+        if parsed.userinfo.is_none() && should_forward_auth(base, &parsed) {
+            if let Some(ref ui) = base.userinfo {
+                parsed.userinfo = Some(copy_checked_no_ctrl(ui)?);
+            }
+        }
+        return Ok(parsed);
+    }
+
+    if let Some(c_idx) = find_colon_before_hier(loc) {
+        if loc.len() - c_idx >= 3 && loc[c_idx + 1] == b'/' && loc[c_idx + 2] == b'/' {
+            let mut parsed = parse_url(loc)?;
+            if parsed.userinfo.is_none() && should_forward_auth(base, &parsed) {
+                if let Some(ref ui) = base.userinfo {
+                    parsed.userinfo = Some(copy_checked_no_ctrl(ui)?);
+                }
+            }
+            return Ok(parsed);
+        }
+        return Err(UrlError::UnsupportedScheme);
+    }
+
+    let host = if base.ipv6_literal {
+        parse_ipv6_inner(&base.host)?
+    } else {
+        lower_host_nonempty(&base.host)?
+    };
+    if base.port == 0 {
+        return Err(UrlError::InvalidPort);
+    }
+    let port = base.port;
+    if has_control_byte(&base.path_and_query) {
+        return Err(UrlError::ControlByte);
+    }
+    let userinfo = match base.userinfo {
+        Some(ref ui) => Some(copy_checked_no_ctrl(ui)?),
+        None => None,
+    };
+
+    let (base_path, _base_query) = split_path_query(&base.path_and_query);
+
+    let pq = if loc.is_empty() {
+        let mut kept = start_slash();
+        if !base.path_and_query.is_empty() && base.path_and_query[0] == b'/' {
+            extend_pq_checked(&mut kept, &base.path_and_query[1..])?;
+        } else {
+            extend_pq_checked(&mut kept, &base.path_and_query)?;
+        }
+        kept
+    } else if loc[0] == b'?' {
+        let mut updated = start_slash();
+        if !base_path.is_empty() && base_path[0] == b'/' {
+            extend_pq_checked(&mut updated, &base_path[1..])?;
+        } else {
+            extend_pq_checked(&mut updated, base_path)?;
+        }
+        extend_pq_checked(&mut updated, loc)?;
+        updated
+    } else if loc[0] == b'/' {
+        let (loc_path, loc_query) = split_path_query(loc);
+        normalize_path_and_query(loc_path, loc_query)?
+    } else {
+        let (loc_path, loc_query) = split_path_query(loc);
+        let mut merged = Vec::new();
+        match rfind_byte(base_path, b'/') {
+            Some(last_slash) => {
+                merged.extend_from_bytes(&base_path[..(last_slash + 1)]);
+            }
+            None => {
+                merged.push(b'/');
+            }
+        }
+        merged.extend_from_bytes(loc_path);
+        normalize_path_and_query(&merged, loc_query)?
+    };
+
+    Ok(ParsedUrl {
+        scheme: base.scheme,
+        userinfo,
+        host,
+        ipv6_literal: base.ipv6_literal,
+        port,
+        path_and_query: pq,
+    })
+}
+
+fn push_filtered_no_crlf(out: &mut Vec<u8>, bytes: &[u8])
+    requires { no_crlf out.old ≡ true }
+    ensures { no_crlf out.new ≡ true }
+{
+    let len = bytes.len();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = bytes[i];
+        if b != b'\r' && b != b'\n' {
+            push_crlf_free(out, b);
+        }
+        i += 1;
+    }
+}
+
+pub fn host_header(u: &ParsedUrl) -> Vec<u8>
+    ensures { no_crlf result ≡ true }
+{
+    let mut out = Vec::new();
+    if u.ipv6_literal {
+        push_crlf_free(&mut out, b'[');
+        push_filtered_no_crlf(&mut out, &u.host);
+        push_crlf_free(&mut out, b']');
+    } else {
+        push_filtered_no_crlf(&mut out, &u.host);
+    }
+    if u.port != u.scheme.default_port() {
+        push_crlf_free(&mut out, b':');
+        let port_str = format_u64_decimal(u.port as u64);
+        push_filtered_no_crlf(&mut out, &port_str);
+    }
+    out
+}
+
+pub fn connect_authority(u: &ParsedUrl) -> Vec<u8>
+    ensures { no_crlf result ≡ true }
+{
+    let mut out = Vec::new();
+    if u.ipv6_literal {
+        push_crlf_free(&mut out, b'[');
+        push_filtered_no_crlf(&mut out, &u.host);
+        push_crlf_free(&mut out, b']');
+    } else {
+        push_filtered_no_crlf(&mut out, &u.host);
+    }
+    push_crlf_free(&mut out, b':');
+    let port_str = format_u64_decimal(u.port as u64);
+    push_filtered_no_crlf(&mut out, &port_str);
+    out
+}
+
+#[inline]
+fn push_safe_filename_byte(v: &mut Vec<u8>, b: u8)
+    requires { is_safe_filename_byte b ≡ true }
+    ensures {
+        (length v.new ≡ length v.old + 1)
+        × (safe_filename_bytes v.old ≡ true → safe_filename_bytes v.new ≡ true)
+    }
+{
+    v.push(b);
+}
+
+pub fn remote_filename(u: &ParsedUrl) -> Option<Vec<u8>>
+    ensures {
+        elim result [
+            Some name ↦ (1 ≤ length name) × (safe_filename_bytes name ≡ true)
+            | None ↦ ⊤
+        ]
+    }
+{
+    let (path_only, _query) = split_path_query(&u.path_and_query);
+    let cand = match rfind_byte(path_only, b'/') {
+        Some(idx) => &path_only[(idx + 1)..],
+        None => path_only,
+    };
+    let len = cand.len();
+    if len == 0 {
+        return None;
+    }
+    if len == 1 && cand[0] == b'.' {
+        return None;
+    }
+    if len == 2 && cand[0] == b'.' && cand[1] == b'.' {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    'copy: while i < len {
+        let b = cand[i];
+        if b == b'/' || b == 0 {
+            return None;
+        }
+        push_safe_filename_byte(&mut out, b);
+        i += 1;
+    }
+    Some(out)
+}
+
+#[test]
+#[partial]
+fn test_parse_url_variants_and_errors() {
+    let u1 = parse_url(b"HTTP://Example.COM/hello?x=1#section").unwrap();
+    assert!(!u1.scheme.is_https());
+    assert!(u1.scheme == Scheme::Http);
+    assert!(u1.host == b"example.com");
+    assert!(!u1.ipv6_literal);
+    assert!(u1.port == 80);
+    assert!(u1.userinfo.is_none());
+    assert!(u1.path_and_query == b"/hello?x=1");
+    assert!(host_header(&u1) == b"example.com");
+    assert!(connect_authority(&u1) == b"example.com:80");
+
+    let u2 = parse_url(b"https://alice:s3cr3t@[2001:DB8::1]:8443").unwrap();
+    assert!(u2.scheme.is_https());
+    assert!(u2.userinfo.as_deref() == Some(&b"alice:s3cr3t"[..]));
+    assert!(u2.host == b"2001:db8::1");
+    assert!(u2.ipv6_literal);
+    assert!(u2.port == 8443);
+    assert!(u2.path_and_query == b"/");
+    assert!(host_header(&u2) == b"[2001:db8::1]:8443");
+    assert!(connect_authority(&u2) == b"[2001:db8::1]:8443");
+
+    let u3 = parse_url(b"https://[::1]/index.html").unwrap();
+    assert!(host_header(&u3) == b"[::1]");
+    assert!(connect_authority(&u3) == b"[::1]:443");
+
+    let u4 = parse_url(b"localhost:8080?ping=1").unwrap();
+    assert!(u4.scheme == Scheme::Http);
+    assert!(u4.host == b"localhost");
+    assert!(u4.port == 8080);
+    assert!(u4.path_and_query == b"/?ping=1");
+    assert!(host_header(&u4) == b"localhost:8080");
+
+    assert!(parse_url(b"").err() == Some(UrlError::Empty));
+    assert!(parse_url(b"#onlyfrag").err() == Some(UrlError::Empty));
+    assert!(parse_url(b"ftp://example.com/file").err() == Some(UrlError::UnsupportedScheme));
+    assert!(parse_url(b"://example.com").err() == Some(UrlError::UnsupportedScheme));
+    assert!(parse_url(b"http:///nohost").err() == Some(UrlError::MissingHost));
+    assert!(parse_url(b"http://:80/nohost").err() == Some(UrlError::MissingHost));
+    assert!(parse_url(b"http://example.com:0/").err() == Some(UrlError::InvalidPort));
+    assert!(parse_url(b"http://example.com:70000/").err() == Some(UrlError::InvalidPort));
+    assert!(parse_url(b"http://[2001:db8::1/").err() == Some(UrlError::InvalidIpv6));
+    assert!(parse_url(b"http://[notipv6]/").err() == Some(UrlError::InvalidIpv6));
+    assert!(parse_url(b"http://example.com/bad\r\npath").err() == Some(UrlError::ControlByte));
+    assert!(parse_url(b"http://example.com/bad space").err() == Some(UrlError::ControlByte));
+}
+
+#[test]
+#[partial]
+fn test_redirects_origins_and_remote_filename() {
+    let base = parse_url(b"https://user:pass@Example.com/dir/sub/page.html?old=1").unwrap();
+
+    let r_abs_cross = resolve_redirect(&base, b"https://other.example.org/login").unwrap();
+    assert!(!is_same_origin(&base, &r_abs_cross));
+    assert!(!should_forward_auth(&base, &r_abs_cross));
+    assert!(r_abs_cross.userinfo.is_none());
+    assert!(r_abs_cross.host == b"other.example.org");
+    assert!(r_abs_cross.path_and_query == b"/login");
+
+    let r_scheme_cross = resolve_redirect(&base, b"http://example.com/downgrade").unwrap();
+    assert!(!should_forward_auth(&base, &r_scheme_cross));
+    assert!(r_scheme_cross.userinfo.is_none());
+
+    let r_schemerel = resolve_redirect(&base, b"//cdn.example.net:9443/asset.js").unwrap();
+    assert!(r_schemerel.scheme == Scheme::Https);
+    assert!(r_schemerel.host == b"cdn.example.net");
+    assert!(r_schemerel.port == 9443);
+    assert!(r_schemerel.userinfo.is_none());
+
+    let r_root = resolve_redirect(&base, b"/v2/items?k=v#top").unwrap();
+    assert!(should_forward_auth(&base, &r_root));
+    assert!(r_root.userinfo.as_deref() == Some(&b"user:pass"[..]));
+    assert!(r_root.path_and_query == b"/v2/items?k=v");
+
+    let r_query = resolve_redirect(&base, b"?new=2").unwrap();
+    assert!(r_query.path_and_query == b"/dir/sub/page.html?new=2");
+
+    let r_rel = resolve_redirect(&base, b"../other/archive.tar.gz?dl=1").unwrap();
+    assert!(r_rel.path_and_query == b"/dir/other/archive.tar.gz?dl=1");
+    assert!(remote_filename(&r_rel).as_deref() == Some(&b"archive.tar.gz"[..]));
+
+    let root_u = parse_url(b"https://example.com/").unwrap();
+    assert!(remote_filename(&root_u).is_none());
+    let slash_u = parse_url(b"https://example.com/dir/?a=1").unwrap();
+    assert!(remote_filename(&slash_u).is_none());
+    let dot_u = parse_url(b"https://example.com/.").unwrap();
+    assert!(remote_filename(&dot_u).is_none());
+    let dotdot_u = parse_url(b"https://example.com/..").unwrap();
+    assert!(remote_filename(&dotdot_u).is_none());
+}

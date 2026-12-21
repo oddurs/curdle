@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.curdle_args.crate.given use
+    find_eq-given, parse_args-given, validate_method-given
+from Rattle.curdle_spec.specs.BytePredicates use no_crlf
+from native.List use length
+from std.Bool use true
+from std.Path use ◌≡◌
+
+abbrev pub validate_method {𝓁} : validate_method-given {𝓁, _}
+validate_method = record {
+  copy = λ now.
+      (now.len ≡ length now.raw.now)
+      × (1 ≤ now.len)
+      × (now.i ≤ now.len)
+      × (length now.out ≡ now.i)
+      × (no_crlf now.out ≡ true);
+  copy-measure = λ now. now.len - now.i;
+}
+
+abbrev pub find_eq {𝓁} : find_eq-given {𝓁, _}
+find_eq = record {
+  find = λ now.
+      (now.len ≡ length now.bytes.now)
+      × (now.i ≤ now.len);
+  find-measure = λ now. now.len - now.i;
+}
+
+abbrev pub parse_args {𝓁} : parse_args-given {𝓁, _}
+parse_args = record {
+  scan = λ now.
+      (now.argc ≡ length now.argv.now)
+      × (now.idx ≤ now.argc);
+  scan-measure = λ now. now.argc - now.idx;
+  cluster = λ now.
+      (now.argc ≡ length now.argv.now)
+      × (now.idx_after_arg ≤ now.idx)
+      × (now.idx ≤ now.argc)
+      × (now.alen ≡ length now.arg.now)
+      × (now.pos ≤ now.alen);
+  cluster-measure = λ now. now.alen - now.pos;
+}

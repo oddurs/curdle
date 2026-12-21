@@ -1,0 +1,20 @@
+from Prim.Native.Nat use ℕ
+from Rattle.curdle_spec.specs.BytePredicates use
+    eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, safe_filename_bytes
+from Rattle.curdle_url.types use Http, Https, ParsedUrl, Scheme
+from native.Bool use eqb
+from std.Bool use Bool, false, true, ◌&&◌
+
+pub from Rattle.curdle_spec.specs.BytePredicates use
+    eq_ascii_ci, is_no_crlf_byte, is_safe_filename_byte, no_crlf, safe_filename_bytes
+
+abbrev pub scheme_eq : Scheme → Scheme → Bool
+scheme_eq Http Http = true
+scheme_eq Https Https = true
+scheme_eq _ _ = false
+
+abbrev pub same_origin_spec : ParsedUrl → ParsedUrl → Bool
+same_origin_spec a b =
+    scheme_eq a.scheme b.scheme
+    && eqb a.port b.port
+    && eq_ascii_ci a.host b.host
