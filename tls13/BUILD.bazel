@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "curdle_tls13",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//chacha_poly:curdle_chacha_poly",
+        "//sha2:curdle_sha2",
+        "//spec:curdle_spec",
+        "//x25519:curdle_x25519",
+        "//x509:curdle_x509",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "curdle_tls13_test",
+    crate = ":curdle_tls13",
+)

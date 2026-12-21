@@ -1,0 +1,27 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use leb
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ◌≡◌
+
+-- RFC 8446 §5.1 maximum TLSPlaintext fragment length (2^14 bytes).
+abbrev pub valid_plaintext_len : ℕ → Bool
+valid_plaintext_len n = leb n 16384
+
+-- RFC 8446 §5.2 valid AEAD TLSCiphertext fragment length:
+-- at least 1 inner content-type byte + 16-byte Poly1305 tag (17 bytes),
+-- and at most 2^14 + 256 (16640 bytes).
+abbrev pub valid_ciphertext_len : ℕ → Bool
+valid_ciphertext_len n = leb 17 n && leb n 16640
+
+-- Total wire length of a sealed TLS 1.3 record (5-byte header + payload + content_type + 16-byte tag).
+abbrev pub sealed_record_len : ℕ → ℕ
+sealed_record_len pt_len = pt_len + 22
+
+-- Strict per-record AEAD sequence counter advancement.
+abbrev pub seq_advanced : ℕ → ℕ → Type 0
+seq_advanced old_seq new_seq = new_seq ≡ old_seq + 1
+
+-- Any valid TLSPlaintext fragment seals into a valid TLSCiphertext fragment within RFC 8446 §5.2 bounds.
+pub sealed_fragment_within_bounds :
+    (n : ℕ) → valid_plaintext_len n ≡ true → valid_ciphertext_len (n + 17) ≡ true
+sealed_fragment_within_bounds _ h = grind h
