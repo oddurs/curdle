@@ -219,6 +219,7 @@ cmd_lint() {
 }
 
 bazel_cache_writable() {
+  [ -z "${CURDLE_BAZEL_TMP:-}" ] || return 1
   [ -n "${HOME:-}" ] || return 0
   user_name=$(id -un 2>/dev/null || printf 'user')
   install_dir="${HOME}/.cache/bazel/_bazel_${user_name}/install"
@@ -226,6 +227,10 @@ bazel_cache_writable() {
   probe="${install_dir}/.curdle_write_probe.$$"
   if ( : > "$probe" ) 2>/dev/null; then
     rm -f "$probe"
+    avail_kb=$(df -Pk "$install_dir" 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "$avail_kb" ] && [ "$avail_kb" -lt 8388608 ]; then
+      return 1
+    fi
     return 0
   fi
   return 1

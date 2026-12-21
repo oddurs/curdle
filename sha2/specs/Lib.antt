@@ -1,0 +1,10 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Option, Some, length, ⊤, ◌≡◌
+
+abbrev pub HkdfExpandPost : Option (List ℕ) → ℕ → Type 0
+HkdfExpandPost (Some out) out_len = (length out ≡ out_len) × (out_len ≤ 8160)
+HkdfExpandPost None out_len = 8160 < out_len
+
+abbrev pub LabelExpandPost : Option (List ℕ) → ℕ → Type 0
+LabelExpandPost (Some out) out_len = length out ≡ out_len
+LabelExpandPost None _ = ⊤
