@@ -1,0 +1,143 @@
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub u32_add : ℕ → ℕ → ℕ
+u32_add a b = (a + b) % 2 ^ 32
+
+abbrev pub rotl32 : ℕ → ℕ → ℕ
+rotl32 x k = (x * 2 ^ k + x / 2 ^ (32 - k)) % 2 ^ 32
+
+abbrev pub little_endian : (count n : ℕ) → List ℕ
+little_endian zero _ = []
+little_endian (suc count) n = n % 256 ∷ little_endian count (n / 256)
+
+abbrev pub of_little_endian : List ℕ → ℕ
+of_little_endian [] = 0
+of_little_endian (byte ∷ rest) = byte + 256 * of_little_endian rest
+
+abbrev pub read_le_u32 : List ℕ → ℕ → ℕ
+read_le_u32 bytes offset = of_little_endian (take 4 (drop offset bytes))
+
+pub record Words : Type 0 where
+  pub w0 : ℕ
+  pub w1 : ℕ
+  pub w2 : ℕ
+  pub w3 : ℕ
+  pub w4 : ℕ
+  pub w5 : ℕ
+  pub w6 : ℕ
+  pub w7 : ℕ
+  pub w8 : ℕ
+  pub w9 : ℕ
+  pub w10 : ℕ
+  pub w11 : ℕ
+  pub w12 : ℕ
+  pub w13 : ℕ
+  pub w14 : ℕ
+  pub w15 : ℕ
+
+abbrev pub words_to_bytes : Words → List ℕ
+words_to_bytes s =
+    little_endian 4 s.w0 ++ little_endian 4 s.w1 ++ little_endian 4 s.w2 ++ little_endian 4 s.w3
+    ++ little_endian 4 s.w4 ++ little_endian 4 s.w5 ++ little_endian 4 s.w6 ++ little_endian 4 s.w7
+    ++ little_endian 4 s.w8 ++ little_endian 4 s.w9 ++ little_endian 4 s.w10 ++ little_endian 4 s.w11
+    ++ little_endian 4 s.w12 ++ little_endian 4 s.w13 ++ little_endian 4 s.w14 ++ little_endian 4 s.w15
+
+abbrev pub add_words : Words → Words → Words
+add_words x y = record {
+  w0 = u32_add x.w0 y.w0; w1 = u32_add x.w1 y.w1; w2 = u32_add x.w2 y.w2; w3 = u32_add x.w3 y.w3;
+  w4 = u32_add x.w4 y.w4; w5 = u32_add x.w5 y.w5; w6 = u32_add x.w6 y.w6; w7 = u32_add x.w7 y.w7;
+  w8 = u32_add x.w8 y.w8; w9 = u32_add x.w9 y.w9; w10 = u32_add x.w10 y.w10; w11 = u32_add x.w11 y.w11;
+  w12 = u32_add x.w12 y.w12; w13 = u32_add x.w13 y.w13; w14 = u32_add x.w14 y.w14; w15 = u32_add x.w15 y.w15;
+}
+
+abbrev pub quarter_round : ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ × ℕ
+quarter_round a b c d =
+    let a1 = u32_add a b in
+    let d1 = rotl32 (bit_xor d a1) 16 in
+    let c1 = u32_add c d1 in
+    let b1 = rotl32 (bit_xor b c1) 12 in
+    let a2 = u32_add a1 b1 in
+    let d2 = rotl32 (bit_xor d1 a2) 8 in
+    let c2 = u32_add c1 d2 in
+    let b2 = rotl32 (bit_xor b1 c2) 7 in
+    (a2, b2, c2, d2)
+
+abbrev pub column_round : Words → Words
+column_round s =
+    let (a0, b0, c0, d0) = quarter_round s.w0 s.w4 s.w8 s.w12 in
+    let (a1, b1, c1, d1) = quarter_round s.w1 s.w5 s.w9 s.w13 in
+    let (a2, b2, c2, d2) = quarter_round s.w2 s.w6 s.w10 s.w14 in
+    let (a3, b3, c3, d3) = quarter_round s.w3 s.w7 s.w11 s.w15 in
+    record {
+      w0 = a0; w1 = a1; w2 = a2; w3 = a3;
+      w4 = b0; w5 = b1; w6 = b2; w7 = b3;
+      w8 = c0; w9 = c1; w10 = c2; w11 = c3;
+      w12 = d0; w13 = d1; w14 = d2; w15 = d3;
+    }
+
+abbrev pub diagonal_round : Words → Words
+diagonal_round s =
+    let (a0, b0, c0, d0) = quarter_round s.w0 s.w5 s.w10 s.w15 in
+    let (a1, b1, c1, d1) = quarter_round s.w1 s.w6 s.w11 s.w12 in
+    let (a2, b2, c2, d2) = quarter_round s.w2 s.w7 s.w8 s.w13 in
+    let (a3, b3, c3, d3) = quarter_round s.w3 s.w4 s.w9 s.w14 in
+    record {
+      w0 = a0; w1 = a1; w2 = a2; w3 = a3;
+      w4 = b3; w5 = b0; w6 = b1; w7 = b2;
+      w8 = c2; w9 = c3; w10 = c0; w11 = c1;
+      w12 = d1; w13 = d2; w14 = d3; w15 = d0;
+    }
+
+abbrev pub double_round : Words → Words
+double_round s = diagonal_round (column_round s)
+
+abbrev pub rounds : ℕ → Words → Words
+rounds zero s = s
+rounds (suc n) s = rounds n (double_round s)
+
+abbrev pub init_state : List ℕ → ℕ → List ℕ → Words
+init_state key counter nonce = record {
+  w0 = 0x61707865; w1 = 0x3320646e; w2 = 0x79622d32; w3 = 0x6b206574;
+  w4 = read_le_u32 key 0; w5 = read_le_u32 key 4; w6 = read_le_u32 key 8; w7 = read_le_u32 key 12;
+  w8 = read_le_u32 key 16; w9 = read_le_u32 key 20; w10 = read_le_u32 key 24; w11 = read_le_u32 key 28;
+  w12 = counter % 2 ^ 32;
+  w13 = read_le_u32 nonce 0; w14 = read_le_u32 nonce 4; w15 = read_le_u32 nonce 8;
+}
+
+abbrev pub chacha20_block_words : List ℕ → ℕ → List ℕ → Words
+chacha20_block_words key counter nonce =
+    let init = init_state key counter nonce in
+    add_words (rounds 10 init) init
+
+abbrev pub chacha20_block : List ℕ → ℕ → List ℕ → List ℕ
+chacha20_block key counter nonce = words_to_bytes (chacha20_block_words key counter nonce)
+
+abbrev pub keystream_byte : List ℕ → ℕ → List ℕ → ℕ → ℕ
+keystream_byte key counter nonce pos =
+    get_or (chacha20_block key ((counter + pos / 64) % 2 ^ 32) nonce) (pos % 64) 0
+
+abbrev pub IsChaCha20Xor : List ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0
+IsChaCha20Xor key counter nonce input output =
+    (length output ≡ length input)
+    × ((i : ℕ) → i < length input
+        → get_or output i 0 ≡ bit_xor (get_or input i 0) (keystream_byte key counter nonce i))
+
+pub record PolyState : Type 0 where
+  pub h0 : ℕ
+  pub h1 : ℕ
+  pub h2 : ℕ
+  pub r0 : ℕ
+  pub r1 : ℕ
+  pub r2 : ℕ
+  pub s1 : ℕ
+  pub s2 : ℕ
+  pub pad : ℕ
+
+abbrev pub LimbsValid : PolyState → Type 0
+LimbsValid st =
+    (st.h0 < 2 ^ 44) × (st.h1 < 2 ^ 44) × (st.h2 ≤ 2 ^ 42)
+    × (st.r0 < 2 ^ 44) × (st.r1 < 2 ^ 44) × (st.r2 < 2 ^ 40)
+    × (st.s1 ≡ st.r1 * 20) × (st.s2 ≡ st.r2 * 20) × (st.pad < 2 ^ 128)

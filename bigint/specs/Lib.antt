@@ -1,0 +1,14 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Option, Some, length, ⊤, ◌≡◌
+
+abbrev pub ToBePost : Option (List ℕ) → ℕ → Type 0
+ToBePost (Some out) out_len = (length out ≡ out_len) × (out_len ≤ 512)
+ToBePost None out_len = 512 < out_len
+
+abbrev pub ModPowBound : Option (List ℕ) → Type 0
+ModPowBound (Some out) = (128 ≤ length out) × (length out ≤ 512)
+ModPowBound None = ⊤
+
+abbrev pub Mgf1Post : Option (List ℕ) → ℕ → Type 0
+Mgf1Post (Some out) mask_len = (length out ≡ mask_len) × (mask_len ≤ 512)
+Mgf1Post None _ = ⊤

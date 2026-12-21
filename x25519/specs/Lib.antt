@@ -1,0 +1,22 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from RattleGenerated.Prelude use List, None, Option, Some, ⊤, ◌≢◌
+from native.List use replicate
+
+pub record FeVal : Type 0 where
+  pub l0 : ℕ
+  pub l1 : ℕ
+  pub l2 : ℕ
+  pub l3 : ℕ
+  pub l4 : ℕ
+
+abbrev pub FeValid : FeVal → Type 0
+FeValid f =
+    (f.l0 < 2 ^ 52)
+    × (f.l1 < 2 ^ 52)
+    × (f.l2 < 2 ^ 52)
+    × (f.l3 < 2 ^ 52)
+    × (f.l4 < 2 ^ 52)
+
+abbrev pub NonZeroDhPost : Option (List ℕ) → Type 0
+NonZeroDhPost (Some out) = out ≢ replicate 32 0
+NonZeroDhPost None = ⊤
